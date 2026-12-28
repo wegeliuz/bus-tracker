@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tampere bus departures</title>
+<title>Härmälä departures to Tampere</title>
 <style>
   /* ---- Theme variables (light default; dark overridden by data-theme) ---- */
   :root {
@@ -12,6 +12,7 @@
     --chip-ok-bg: #e3f4ec; --chip-ok-fg: #0b6e4f;
     --chip-late-bg: #fdeaea; --chip-late-fg: #9b1c1c;
     --chip-early-bg: #fff3e0; --chip-early-fg: #8a4d00;
+    --badge-ok: #0b6e4f; --badge-late: #9b1c1c; --badge-early: #8a4d00;
     --now-bg: #e8f5ee;
   }
   html[data-theme="dark"] {
@@ -20,6 +21,7 @@
     --chip-ok-bg: #123a2c; --chip-ok-fg: #6fdcB3;
     --chip-late-bg: #431618; --chip-late-fg: #ff8a8a;
     --chip-early-bg: #3d2a10; --chip-early-fg: #ffc46e;
+    --badge-ok: #1e6e54; --badge-late: #8f2b2b; --badge-early: #7d4a10;
     --now-bg: #16382a;
   }
   * { box-sizing: border-box; }
@@ -49,6 +51,10 @@
   .row.boarding { background: var(--now-bg); box-shadow: inset 3px 0 0 var(--accent); }
   .badge { min-width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
     font-weight: 700; font-size: 1.05rem; color: #fff; }
+  /* Badge colour follows punctuality, matching the status chip: green on time, red late, amber early. */
+  .badge.b-ok { background: var(--badge-ok); }
+  .badge.b-late { background: var(--badge-late); }
+  .badge.b-early { background: var(--badge-early); }
   .mid { flex: 1; min-width: 0; }
   .dest { font-weight: 600; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .times { color: var(--muted); font-size: .85rem; margin-top: 2px; }
@@ -79,6 +85,11 @@
     color: var(--text); padding: 8px 14px; font-size: .85rem; cursor: pointer; min-height: 44px; }
   .banner .retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+  /* ---- Section separator + secondary heading ---- */
+  .sep { border: 0; height: 2px; margin: 18px 0 12px; border-radius: 1px;
+    background: linear-gradient(90deg, transparent 0%, var(--border) 25%, var(--border) 75%, transparent 100%); }
+  .section-title { font-size: 1rem; font-weight: 700; margin: 0 0 2px; letter-spacing: .2px; }
+
   /* ---- Mobile: stack the countdown under the row ---- */
   @media (max-width: 600px) {
     .row { flex-wrap: wrap; }
@@ -89,21 +100,35 @@
 <body>
 <div class="wrap">
   <header>
-    <h1>Tampere bus departures</h1>
+    <h1>Härmälä departures to Tampere</h1>
     <span class="updated" id="updated" aria-live="off">loading…</span>
     <button class="theme-btn" id="langBtn" aria-label="Switch language to Finnish">🌐</button>
     <button class="theme-btn" id="themeBtn" aria-label="Toggle light or dark theme">🌙</button>
   </header>
 
-  <div class="tabs" id="tablist" role="tablist" aria-label="Bus stop">
-    <button class="tab" role="tab" id="tab-2585" data-stop="2585" aria-controls="panel">Metsolankatu<span class="small">stop 2585</span></button>
-    <button class="tab" role="tab" id="tab-2587" data-stop="2587" aria-controls="panel">Mittaripolku<span class="small">stop 2587</span></button>
-    <button class="tab" role="tab" id="tab-2517" data-stop="2517" aria-controls="panel">Talvitie<span class="small">stop 2517</span></button>
+  <div class="tabs" id="tablist-main" role="tablist" aria-label="Bus stop">
+    <button class="tab" role="tab" id="tab-2585" data-stop="2585" aria-controls="panel-main">Metsolankatu<span class="small">stop 2585</span></button>
+    <button class="tab" role="tab" id="tab-2587" data-stop="2587" aria-controls="panel-main">Mittaripolku<span class="small">stop 2587</span></button>
+    <button class="tab" role="tab" id="tab-2517" data-stop="2517" aria-controls="panel-main">Talvitie<span class="small">stop 2517</span></button>
   </div>
 
-  <div class="card" id="panel" role="tabpanel" aria-labelledby="tab-2585">
-    <div id="rows"></div>
-    <div class="note" id="note">Next 10 departures · auto-refreshes every 20 s</div>
+  <div class="card" id="panel-main" role="tabpanel" aria-labelledby="tab-2585">
+    <div id="rows-main"></div>
+    <div class="note" id="note-main">Next 10 departures · auto-refreshes every 20 s</div>
+  </div>
+
+  <hr class="sep" aria-hidden="true">
+
+  <h2 class="section-title" id="section-title">Other departures</h2>
+
+  <div class="tabs" id="tablist-other" role="tablist" aria-label="Bus stop">
+    <button class="tab" role="tab" id="tab-2596" data-stop="2596" aria-controls="panel-other">Metsolankatu<span class="small">stop 2596</span></button>
+    <button class="tab" role="tab" id="tab-2514" data-stop="2514" aria-controls="panel-other">Talvitie<span class="small">stop 2514</span></button>
+  </div>
+
+  <div class="card" id="panel-other" role="tabpanel" aria-labelledby="tab-2596">
+    <div id="rows-other"></div>
+    <div class="note" id="note-other">Next 10 departures · auto-refreshes every 20 s</div>
   </div>
 
   <div class="banner" id="banner" hidden>
@@ -134,6 +159,12 @@ const STOPS = [
   { id: "2587", name: "Mittaripolku" },
   { id: "2517", name: "Talvitie" },
 ];
+/** Opposite-direction platforms shown under "Other departures". */
+const OTHER_STOPS = [
+  { id: "2596", name: "Metsolankatu" },
+  { id: "2514", name: "Talvitie" },
+];
+const ALL_STOPS = STOPS.concat(OTHER_STOPS);
 const POLL_MS = 20000;          // normal polling interval
 const MAX_BACKOFF_MS = 120000;  // cap for error backoff (2 min)
 const BOARDING_WINDOW_MS = 60000; // "boarding now" if departure within ~1 min
@@ -156,7 +187,8 @@ const store = {
    under "tampereBus.lang"; on first visit the browser language decides. */
 const I18N = {
   en: {
-    title: "Tampere bus departures",
+    title: "Härmälä departures to Tampere",
+    otherTitle: "Other departures",
     stopWord: "stop",
     tabsLabel: "Bus stop",
     loading: "loading…",
@@ -186,6 +218,7 @@ const I18N = {
   },
   fi: {
     title: "Härmälän bussit keskustaan",
+    otherTitle: "Muut lähdöt",
     stopWord: "pysäkki",
     tabsLabel: "Bussipysäkki",
     loading: "ladataan…",
@@ -220,9 +253,12 @@ if (!I18N[lang]) lang = ((navigator.language || "").startsWith("fi") ? "fi" : "e
 const T = () => I18N[lang];
 
 /* ---- App state ---- */
-let activeStop = store.get("tampereBus.tab", STOPS[0].id); // remembered tab
-if (!STOPS.some((s) => s.id === activeStop)) activeStop = STOPS[0].id; // corrupt storage guard
+let activeMain = store.get("tampereBus.tab", STOPS[0].id); // remembered tab, main section
+let activeOther = store.get("tampereBus.tab2", OTHER_STOPS[0].id); // remembered tab, other section
+if (!STOPS.some((s) => s.id === activeMain)) activeMain = STOPS[0].id; // corrupt storage guards
+if (!OTHER_STOPS.some((s) => s.id === activeOther)) activeOther = OTHER_STOPS[0].id;
 let stopNames = store.get("tampereBus.stopNames", {});    // dest stop id → name cache
+if (!stopNames || typeof stopNames !== "object") stopNames = {}; // corrupt storage guard
 let lastGood = null;       // last successful payload: {stopId: rows[]}
 let lastUpdated = null;    // Date of last successful poll
 let errorCount = 0;        // consecutive fetch errors (drives backoff)
@@ -302,13 +338,10 @@ function fmtClock(d) {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-/** Deterministic badge colour for a line number (same palette across sessions). */
-const PALETTE = ["#1d7a52", "#b03a2e", "#2e6da4", "#7a5ea8", "#c27616", "#387065", "#8d3f6b"];
-function badgeColor(lineRef) {
-  let h = 0;
-  const s = String(lineRef || "?");
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 9973;
-  return PALETTE[h % PALETTE.length];
+/** Punctuality class for the line badge: green on time, red late, amber early.
+ *  Mirrors delayChipHtml's 60-second threshold so badge and chip never disagree. */
+function badgeClass(delaySec) {
+  return Math.abs(delaySec) < 60 ? "b-ok" : (delaySec > 0 ? "b-late" : "b-early");
 }
 
 /* =========================================================================
@@ -337,7 +370,7 @@ function processPayload(body) {
     const calls = Array.isArray(m.onwardCalls) ? m.onwardCalls : [];
     for (const call of calls) {
       const stopId = urlTail(call.stopPointRef);
-      if (!STOPS.some((s) => s.id === stopId)) continue; // inner for-of loop: continue is legal
+      if (!ALL_STOPS.some((s) => s.id === stopId)) continue; // inner for-of loop: continue is legal
       const arrival = parseTime(call.expectedArrivalTime);
       const departure = parseTime(call.expectedDepartureTime);
       if (!arrival && !departure) continue;
@@ -358,7 +391,7 @@ function processPayload(body) {
   });
 
   // Per stop: sort by effective time, keep the next 10.
-  for (const stop of STOPS) {
+  for (const stop of ALL_STOPS) {
     const rows = Object.values(best)
       .filter((r) => r.stopId === stop.id)
       .sort((a, b) => a.effTime - b.effTime)
@@ -405,22 +438,44 @@ async function fetchStopName(id) {
  * Rendering
  * ========================================================================= */
 
-const rowsEl = document.getElementById("rows");
-const noteEl = document.getElementById("note");
 const updatedEl = document.getElementById("updated");
 const bannerEl = document.getElementById("banner");
 const bannerMsgEl = document.getElementById("bannerMsg");
+const sectionTitleEl = document.getElementById("section-title");
 
-/** Render skeleton placeholder rows while the first fetch is in flight. */
-function renderSkeleton() {
-  rowsEl.classList.add("skeleton");
+/** The two sections: each has its own tab group, panel, rows list and note. */
+const SECTIONS = {
+  main: {
+    tablist: document.getElementById("tablist-main"),
+    panel: document.getElementById("panel-main"),
+    rowsEl: document.getElementById("rows-main"),
+    noteEl: document.getElementById("note-main"),
+    tabButtons: Array.from(document.querySelectorAll("#tablist-main .tab")),
+    getActive: () => activeMain,
+    key: "tampereBus.tab",
+  },
+  other: {
+    tablist: document.getElementById("tablist-other"),
+    panel: document.getElementById("panel-other"),
+    rowsEl: document.getElementById("rows-other"),
+    noteEl: document.getElementById("note-other"),
+    tabButtons: Array.from(document.querySelectorAll("#tablist-other .tab")),
+    getActive: () => activeOther,
+    key: "tampereBus.tab2",
+  },
+};
+
+/** Render skeleton placeholder rows into one panel while the first fetch is in flight. */
+function renderSkeleton(sec) {
+  const el = sec.rowsEl;
+  el.classList.add("skeleton");
   let html = "";
   for (let i = 0; i < 5; i++) {
     html += '<div class="row"><div class="badge">00</div><div class="mid">' +
       '<div class="dest">' + escapeHtml(T().loadingRow) + '</div><div class="times"><b>--:--</b></div></div>' +
       '<div class="chips"><span class="chip ok">…</span></div><div class="count">…</div></div>';
   }
-  rowsEl.innerHTML = html;
+  el.innerHTML = html;
 }
 
 /** Build the delay chip HTML for a row. */
@@ -459,11 +514,13 @@ function visibleRows(stopId) {
   return rows.filter((r) => r.effTime >= now - PAST_GRACE_MS);
 }
 
-/** Full render of the active stop's departure list. */
-function render() {
-  if (!lastGood) { renderSkeleton(); return; }
-  rowsEl.classList.remove("skeleton");
-  const rows = visibleRows(activeStop);
+/** Full render of one section's active stop's departure list. */
+function renderPanel(sec) {
+  const el = sec.rowsEl;
+  const stopId = sec.getActive();
+  if (!lastGood) { renderSkeleton(sec); return; } // still fetching: show placeholders
+  el.classList.remove("skeleton");
+  const rows = visibleRows(stopId);
   const now = Date.now();
   let html = "";
   for (const r of rows) {
@@ -472,7 +529,7 @@ function render() {
     const timeStr = fmtClock(new Date(r.effTime));
     html +=
       '<div class="row' + (boarding ? " boarding" : "") + '">' +
-        '<div class="badge" style="background:' + badgeColor(r.lineRef) + '">' + escapeHtml(r.lineRef) + "</div>" +
+        '<div class="badge ' + badgeClass(r.delaySec) + '">' + escapeHtml(r.lineRef) + "</div>" +
         '<div class="mid">' +
           '<div class="dest">' + escapeHtml(destLabel(r)) + "</div>" +
           '<div class="times"><b>' + timeStr + "</b></div>" +
@@ -484,14 +541,21 @@ function render() {
   if (!rows.length) {
     html = '<div class="note">' + escapeHtml(T().noRows) + "</div>";
   }
-  rowsEl.innerHTML = html;
-  updateTabBadges(); // count badges for all three tabs (design-doc nicety)
+  el.innerHTML = html;
+}
+
+/** Render both sections and refresh every tab's count badge. */
+function render() {
+  renderPanel(SECTIONS.main);
+  renderPanel(SECTIONS.other);
+  updateTabBadges(); // count badges on all tabs (both sections)
   updateNote();
 }
 
 /** Count badge on every stop tab; created/removed as upcoming departures change. */
 function updateTabBadges() {
-  for (const btn of tabButtons) {
+  const allTabs = SECTIONS.main.tabButtons.concat(SECTIONS.other.tabButtons);
+  for (const btn of allTabs) {
     let badge = btn.querySelector(".count-badge");
     const n = lastGood ? visibleRows(btn.dataset.stop).length : 0;
     if (!badge && n) {
@@ -512,13 +576,15 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-/** Footer note + banner text depend on freshness. */
+/** Footer note + banner text depend on freshness (one note per section). */
 function updateNote() {
   const t = T();
-  const rows = visibleRows(activeStop);
-  noteEl.textContent = rows.length
-    ? t.noteRow(rows.length) + " · " + t.noteAuto
-    : t.noteDefault;
+  for (const sec of Object.values(SECTIONS)) {
+    const rows = visibleRows(sec.getActive());
+    sec.noteEl.textContent = rows.length
+      ? t.noteRow(rows.length) + " · " + t.noteAuto
+      : t.noteDefault;
+  }
 }
 
 /** "updated N s/min ago" — refreshed every second by the ticker. */
@@ -545,7 +611,9 @@ function applyLang() {
   document.documentElement.lang = lang;
   document.title = t.title;
   document.querySelector("header h1").textContent = t.title;
-  document.getElementById("tablist").setAttribute("aria-label", t.tabsLabel);
+  sectionTitleEl.textContent = t.otherTitle;
+  SECTIONS.main.tablist.setAttribute("aria-label", t.tabsLabel);
+  SECTIONS.other.tablist.setAttribute("aria-label", t.tabsLabel);
   document.getElementById("retryBtn").textContent = t.retry;
   langBtn.setAttribute("aria-label", t.langLabel);
   for (const btn of document.querySelectorAll(".tab")) {
@@ -553,8 +621,7 @@ function applyLang() {
   }
   applyTheme(document.documentElement.dataset.theme); // re-label theme button in the new language
   updateUpdatedLabel();
-  render(); // row text (chips, countdowns, fallbacks) follows the language
-  updateNote(); // render() may early-return on the skeleton path, so translate the footer note directly
+  render(); // row text (chips, countdowns, fallbacks) and footer notes follow the language
 }
 
 /* =========================================================================
@@ -581,7 +648,7 @@ async function poll() {
     if (epoch !== requestEpoch) return; // stale failure — don't touch error state
     errorCount++;
     updateUpdatedLabel(); // shows the banner / stale-data note
-    if (!lastGood) renderSkeleton();
+    if (!lastGood) for (const sec of Object.values(SECTIONS)) renderSkeleton(sec);
   } finally {
     clearTimeout(timeoutId);
     scheduleNext();
@@ -596,16 +663,17 @@ function scheduleNext() {
 }
 
 /* ---- 1-second ticker: countdowns + "updated ago" (no full re-render) ---- */
-setInterval(() => {
-  updateUpdatedLabel();
-  if (!lastGood) return;
-  const rows = visibleRows(activeStop);
+
+/** Refresh one section's countdowns in place; returns true if a full re-render was needed. */
+function tickPanel(sec) {
+  const stopId = sec.getActive();
+  const rows = visibleRows(stopId);
   // Buses that departed during an outage: re-render to drop the stale rows.
-  if ((lastGood[activeStop] || []).length !== rows.length) { render(); return; }
-  const rowsElKids = rowsEl.children;
+  if ((lastGood[stopId] || []).length !== rows.length) { render(); return true; }
+  const elKids = sec.rowsEl.children;
   const now = Date.now();
   rows.forEach((r, i) => {
-    const el = rowsElKids[i];
+    const el = elKids[i];
     if (!el) return;
     const countEl = el.querySelector(".count");
     if (!countEl) return;
@@ -615,44 +683,53 @@ setInterval(() => {
     // Row highlight follows boarding state.
     el.classList.toggle("boarding", boarding);
   });
+  return false;
+}
+
+setInterval(() => {
+  updateUpdatedLabel();
+  if (!lastGood) return;
+  // Either section may need a full re-render (rows dropped); do at most one.
+  if (tickPanel(SECTIONS.main)) return;
+  tickPanel(SECTIONS.other);
 }, 1000);
 
 /* =========================================================================
  * Tabs: click + arrow-key navigation, remembered selection
  * ========================================================================= */
 
-const tabButtons = Array.from(document.querySelectorAll(".tab"));
-const panelEl = document.getElementById("panel");
-
-function selectStop(stopId, save) {
-  activeStop = stopId;
-  if (save) store.set("tampereBus.tab", stopId);
-  for (const btn of tabButtons) {
+function selectStop(sec, stopId, save) {
+  if (save) store.set(sec.key, stopId);
+  if (sec === SECTIONS.main) activeMain = stopId;
+  else activeOther = stopId;
+  for (const btn of sec.tabButtons) {
     const on = btn.dataset.stop === stopId;
     btn.classList.toggle("active", on);
     btn.setAttribute("aria-selected", on ? "true" : "false");
     btn.tabIndex = on ? 0 : -1; // roving tabindex for arrow-key navigation
   }
-  panelEl.setAttribute("aria-labelledby", "tab-" + stopId);
+  sec.panel.setAttribute("aria-labelledby", "tab-" + stopId);
   render();
   updateUpdatedLabel();
 }
 
-for (const btn of tabButtons) {
-  btn.addEventListener("click", () => selectStop(btn.dataset.stop, true));
-  btn.addEventListener("keydown", (e) => {
-    const i = tabButtons.indexOf(btn);
-    let j = null;
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") j = (i + 1) % tabButtons.length;
-    if (e.key === "ArrowLeft" || e.key === "ArrowUp") j = (i - 1 + tabButtons.length) % tabButtons.length;
-    if (e.key === "Home") j = 0;
-    if (e.key === "End") j = tabButtons.length - 1;
-    if (j !== null) {
-      e.preventDefault();
-      tabButtons[j].focus();
-      selectStop(tabButtons[j].dataset.stop, true);
-    }
-  });
+for (const sec of Object.values(SECTIONS)) {
+  for (const btn of sec.tabButtons) {
+    btn.addEventListener("click", () => selectStop(sec, btn.dataset.stop, true));
+    btn.addEventListener("keydown", (e) => {
+      const i = sec.tabButtons.indexOf(btn);
+      let j = null;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") j = (i + 1) % sec.tabButtons.length;
+      if (e.key === "ArrowLeft" || e.key === "ArrowUp") j = (i - 1 + sec.tabButtons.length) % sec.tabButtons.length;
+      if (e.key === "Home") j = 0;
+      if (e.key === "End") j = sec.tabButtons.length - 1;
+      if (j !== null) {
+        e.preventDefault();
+        sec.tabButtons[j].focus();
+        selectStop(sec, sec.tabButtons[j].dataset.stop, true);
+      }
+    });
+  }
 }
 
 document.getElementById("retryBtn").addEventListener("click", () => {
@@ -663,9 +740,10 @@ document.getElementById("retryBtn").addEventListener("click", () => {
 });
 
 /* ---- Boot ---- */
-applyLang();                   // translate static text for the stored/browser language
-selectStop(activeStop, false); // restore remembered tab; render() shows skeletons until first response
-poll();                        // kick off the first fetch
+applyLang();                                        // translate static text for the stored/browser language
+selectStop(SECTIONS.main, activeMain, false);       // restore remembered tab; render() shows skeletons until first response
+selectStop(SECTIONS.other, activeOther, false);     // same for the "other departures" section
+poll();                                             // kick off the first fetch
 </script>
 </body>
 </html>
