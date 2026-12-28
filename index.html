@@ -91,10 +91,11 @@
   <header>
     <h1>Tampere bus departures</h1>
     <span class="updated" id="updated" aria-live="off">loading…</span>
+    <button class="theme-btn" id="langBtn" aria-label="Switch language to Finnish">🌐</button>
     <button class="theme-btn" id="themeBtn" aria-label="Toggle light or dark theme">🌙</button>
   </header>
 
-  <div class="tabs" role="tablist" aria-label="Bus stop">
+  <div class="tabs" id="tablist" role="tablist" aria-label="Bus stop">
     <button class="tab" role="tab" id="tab-2585" data-stop="2585" aria-controls="panel">Metsolankatu<span class="small">stop 2585</span></button>
     <button class="tab" role="tab" id="tab-2587" data-stop="2587" aria-controls="panel">Mittaripolku<span class="small">stop 2587</span></button>
     <button class="tab" role="tab" id="tab-2517" data-stop="2517" aria-controls="panel">Talvitie<span class="small">stop 2517</span></button>
@@ -150,6 +151,74 @@ const store = {
   },
 };
 
+/* ---- i18n ---- */
+/* English (default) and Finnish. The user's choice is persisted in localStorage
+   under "tampereBus.lang"; on first visit the browser language decides. */
+const I18N = {
+  en: {
+    title: "Tampere bus departures",
+    stopWord: "stop",
+    tabsLabel: "Bus stop",
+    loading: "loading…",
+    loadingRow: "Loading…",
+    destFallback: (id) => "→ stop " + id,
+    reverseDir: "reverse direction",
+    towardTerminal: "toward terminal",
+    onTime: "on time",
+    early: "early",
+    boardingHtml: 'boarding<span class="u"> now</span>',
+    now: "now",
+    inSec: (s) => "in " + s + " s",
+    mins: (m) => m + " min",
+    hours: (h, m) => h + " h " + m + " min",
+    noteRow: (n) => (n === 1 ? "Next 1 departure" : "Next " + n + " departures"),
+    noteAuto: "auto-refreshes every 20 s",
+    noteDefault: "Next 10 departures · auto-refreshes every 20 s",
+    noRows: "No upcoming departures right now — checking again shortly.",
+    updatedSec: (n) => "updated " + n + " s ago",
+    updatedMin: (n) => "updated " + n + " min ago",
+    bannerStale: "Connection lost — showing last known data (retrying).",
+    bannerNoData: "Could not reach the bus data service. Retrying…",
+    retry: "Retry now",
+    themeLabelDark: "Switch to dark theme",
+    themeLabelLight: "Switch to light theme",
+    langLabel: "Switch language to Finnish",
+  },
+  fi: {
+    title: "Härmälän bussit keskustaan",
+    stopWord: "pysäkki",
+    tabsLabel: "Bussipysäkki",
+    loading: "ladataan…",
+    loadingRow: "Ladataan…",
+    destFallback: (id) => "→ pysäkki " + id,
+    reverseDir: "Päätepysäkki ei tiedossa",
+    towardTerminal: "Päätepysäkki ei tiedossa",
+    onTime: "aikataulussa",
+    early: "aikataulua edellä",
+    boardingHtml: "saapumassa",
+    now: "nyt",
+    inSec: (s) => s + " s",
+    mins: (m) => m + " min",
+    hours: (h, m) => h + " t " + m + " min",
+    noteRow: (n) => (n === 1 ? "Seuraava lähtö" : "Seuraavat " + n + " lähtöä"),
+    noteAuto: "päivitys 20 s välein",
+    noteDefault: "Seuraavat 10 lähtöä · päivitys 20 s välein",
+    noRows: "Ei tulevia lähtöjä juuri nyt — katsotaan uudelleen pian.",
+    updatedSec: (n) => "päivitetty " + n + " s sitten",
+    updatedMin: (n) => "päivitetty " + n + " min sitten",
+    bannerStale: "Yhteyskatkos - näytetään viimeisin saatavilla oleva data",
+    bannerNoData: "Tiedot eivät ole saatavilla. Kaputt.",
+    retry: "Yritä uudelleen",
+    themeLabelDark: "Vaihda tummaan temaan",
+    themeLabelLight: "Vaihda vaaleaan temaan",
+    langLabel: "Vaihda kieli englanniksi",
+  },
+};
+
+let lang = store.get("tampereBus.lang", null);
+if (!I18N[lang]) lang = ((navigator.language || "").startsWith("fi") ? "fi" : "en");
+const T = () => I18N[lang];
+
 /* ---- App state ---- */
 let activeStop = store.get("tampereBus.tab", STOPS[0].id); // remembered tab
 if (!STOPS.some((s) => s.id === activeStop)) activeStop = STOPS[0].id; // corrupt storage guard
@@ -164,10 +233,12 @@ let namesPending = new Set(); // destination ids whose name fetch is in flight
 
 /* ---- Theme: saved choice wins; otherwise follow system preference ---- */
 const themeBtn = document.getElementById("themeBtn");
+const langBtn = document.getElementById("langBtn");
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
   themeBtn.textContent = theme === "light" ? "🌙" : "☀️";
-  themeBtn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+  const t = T();
+  themeBtn.setAttribute("aria-label", theme === "light" ? t.themeLabelDark : t.themeLabelLight);
 }
 (function initTheme() {
   const saved = store.get("tampereBus.theme", null);
@@ -184,6 +255,11 @@ themeBtn.addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
   store.set("tampereBus.theme", next); // explicit choice persists
   applyTheme(next);
+});
+langBtn.addEventListener("click", () => {
+  lang = lang === "fi" ? "en" : "fi";
+  store.set("tampereBus.lang", lang); // explicit choice persists
+  applyLang();
 });
 
 /* =========================================================================
@@ -301,10 +377,11 @@ function destLabel(row) {
     if (name) return name;
     // Kick off a lazy name fetch (deduped) and show a placeholder meanwhile.
     if (!namesPending.has(row.destId)) fetchStopName(row.destId);
-    return "→ stop " + row.destId;
+    return T().destFallback(row.destId);
   }
   if (row.destId) return row.destId; // plain-text destination: show as-is (escaped at render)
-  return row.directionRef === "2" ? "reverse direction" : "toward terminal";
+  const t = T();
+  return row.directionRef === "2" ? t.reverseDir : t.towardTerminal;
 }
 
 /** Fetch a stop point's display name and cache it (best effort). */
@@ -340,7 +417,7 @@ function renderSkeleton() {
   let html = "";
   for (let i = 0; i < 5; i++) {
     html += '<div class="row"><div class="badge">00</div><div class="mid">' +
-      '<div class="dest">Loading…</div><div class="times"><b>--:--</b></div></div>' +
+      '<div class="dest">' + escapeHtml(T().loadingRow) + '</div><div class="times"><b>--:--</b></div></div>' +
       '<div class="chips"><span class="chip ok">…</span></div><div class="count">…</div></div>';
   }
   rowsEl.innerHTML = html;
@@ -348,24 +425,26 @@ function renderSkeleton() {
 
 /** Build the delay chip HTML for a row. */
 function delayChipHtml(delaySec) {
-  if (Math.abs(delaySec) < 60) return '<span class="chip ok">on time</span>';
+  const t = T();
+  if (Math.abs(delaySec) < 60) return '<span class="chip ok">' + t.onTime + "</span>";
   const mins = Math.ceil(Math.abs(delaySec) / 60); // a 90 s lateness shows as +2 min, not +1
   if (delaySec > 0) return '<span class="chip late">+' + mins + " min</span>";
-  return '<span class="chip early">early</span>';
+  return '<span class="chip early">' + t.early + "</span>";
 }
 
 /** Inner countdown label (no wrapper div) — compared against countEl.innerHTML by the ticker. */
 function countdownInner(targetMs, boarding) {
+  const t = T();
   const now = Date.now();
   const diff = targetMs - now;
-  if (boarding) return 'boarding<span class="u"> now</span>';
-  if (diff <= 0) return "now";
-  if (diff < 90000) return "in " + Math.ceil(diff / 1000) + " s";
+  if (boarding) return t.boardingHtml;
+  if (diff <= 0) return t.now;
+  if (diff < 90000) return t.inSec(Math.ceil(diff / 1000));
   const mins = Math.round(diff / 60000);
-  if (diff < 10 * 60000) return mins + " min";
+  if (diff < 10 * 60000) return t.mins(mins);
   const h = Math.floor(diff / 3600000);
   const m = Math.round((diff - h * 3600000) / 60000);
-  return h + " h " + m + " min";
+  return t.hours(h, m);
 }
 
 /** Countdown label from a target timestamp; ticking is refreshed every second. */
@@ -403,7 +482,7 @@ function render() {
       "</div>";
   }
   if (!rows.length) {
-    html = '<div class="note">No upcoming departures right now — checking again shortly.</div>';
+    html = '<div class="note">' + escapeHtml(T().noRows) + "</div>";
   }
   rowsEl.innerHTML = html;
   updateTabBadges(); // count badges for all three tabs (design-doc nicety)
@@ -435,27 +514,46 @@ function escapeHtml(s) {
 
 /** Footer note + banner text depend on freshness. */
 function updateNote() {
+  const t = T();
   const rows = visibleRows(activeStop);
   noteEl.textContent = rows.length
-    ? "Next " + rows.length + " departure" + (rows.length === 1 ? "" : "s") + " · auto-refreshes every 20 s"
-    : "Next 10 departures · auto-refreshes every 20 s";
+    ? t.noteRow(rows.length) + " · " + t.noteAuto
+    : t.noteDefault;
 }
 
 /** "updated N s/min ago" — refreshed every second by the ticker. */
 function updateUpdatedLabel() {
-  if (!lastUpdated) { updatedEl.textContent = "loading…"; return; }
+  const t = T();
+  if (!lastUpdated) { updatedEl.textContent = t.loading; return; }
   const secs = Math.max(0, Math.round((Date.now() - lastUpdated) / 1000));
-  if (secs < 60) updatedEl.textContent = "updated " + secs + " s ago";
-  else updatedEl.textContent = "updated " + Math.floor(secs / 60) + " min ago";
+  if (secs < 60) updatedEl.textContent = t.updatedSec(secs);
+  else updatedEl.textContent = t.updatedMin(Math.floor(secs / 60));
   if (errorCount > 0 && lastGood) {
-    bannerMsgEl.textContent = "Connection lost — showing last known data (retrying).";
+    bannerMsgEl.textContent = t.bannerStale;
     bannerEl.hidden = false;
   } else if (errorCount > 0) {
-    bannerMsgEl.textContent = "Could not reach the bus data service. Retrying…";
+    bannerMsgEl.textContent = t.bannerNoData;
     bannerEl.hidden = false;
   } else {
     bannerEl.hidden = true;
   }
+}
+
+/** Re-apply all static UI text for the active language. */
+function applyLang() {
+  const t = T();
+  document.documentElement.lang = lang;
+  document.title = t.title;
+  document.querySelector("header h1").textContent = t.title;
+  document.getElementById("tablist").setAttribute("aria-label", t.tabsLabel);
+  document.getElementById("retryBtn").textContent = t.retry;
+  langBtn.setAttribute("aria-label", t.langLabel);
+  for (const btn of document.querySelectorAll(".tab")) {
+    btn.querySelector(".small").textContent = t.stopWord + " " + btn.dataset.stop;
+  }
+  applyTheme(document.documentElement.dataset.theme); // re-label theme button in the new language
+  updateUpdatedLabel();
+  render(); // row text (chips, countdowns, fallbacks) follows the language
 }
 
 /* =========================================================================
@@ -564,6 +662,7 @@ document.getElementById("retryBtn").addEventListener("click", () => {
 });
 
 /* ---- Boot ---- */
+applyLang();                   // translate static text for the stored/browser language
 selectStop(activeStop, false); // restore remembered tab; render() shows skeletons until first response
 poll();                        // kick off the first fetch
 </script>
