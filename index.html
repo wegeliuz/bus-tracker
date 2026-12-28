@@ -554,6 +554,7 @@ function applyLang() {
   applyTheme(document.documentElement.dataset.theme); // re-label theme button in the new language
   updateUpdatedLabel();
   render(); // row text (chips, countdowns, fallbacks) follows the language
+  updateNote(); // render() may early-return on the skeleton path, so translate the footer note directly
 }
 
 /* =========================================================================
