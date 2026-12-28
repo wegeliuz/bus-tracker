@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tampere bus departures</title>
+<style>
+  /* ---- Theme variables (light default; dark overridden by data-theme) ---- */
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1a1d21; --muted: #5b6268;
+    --accent: #0b6e4f; --border: #d9dde1;
+    --chip-ok-bg: #e3f4ec; --chip-ok-fg: #0b6e4f;
+    --chip-late-bg: #fdeaea; --chip-late-fg: #9b1c1c;
+    --chip-early-bg: #fff3e0; --chip-early-fg: #8a4d00;
+    --now-bg: #e8f5ee;
+  }
+  html[data-theme="dark"] {
+    --bg: #14161a; --card: #1e2126; --text: #e8eaed; --muted: #9aa2ab;
+    --accent: #4dd0a5; --border: #33383e;
+    --chip-ok-bg: #123a2c; --chip-ok-fg: #6fdcB3;
+    --chip-late-bg: #431618; --chip-late-fg: #ff8a8a;
+    --chip-early-bg: #3d2a10; --chip-early-fg: #ffc46e;
+    --now-bg: #16382a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 12px 16px 40px; }
+  header { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+  header h1 { font-size: 1.05rem; margin: 0; flex: 1; }
+  .updated { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+  .theme-btn { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    width: 44px; height: 44px; font-size: 1.1rem; cursor: pointer; color: var(--text); }
+
+  /* ---- Stop tabs ---- */
+  .tabs { display: flex; gap: 8px; margin: 10px 0 14px; }
+  .tab { flex: 1; min-height: 44px; border: 1px solid var(--border); border-radius: 12px;
+    background: var(--card); color: var(--text); font-size: .95rem; padding: 8px 4px; cursor: pointer; }
+  .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tab.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 600; }
+  .tab .small { display: block; color: var(--muted); font-size: .72rem; font-weight: 400; }
+  .tab .count-badge { display: inline-block; margin-left: 4px; padding: 1px 6px; border-radius: 999px;
+    background: var(--chip-ok-bg); color: var(--chip-ok-fg); font-size: .7rem; font-weight: 600; }
+
+  /* ---- Departure card ---- */
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--border); }
+  .row:first-child { border-top: 0; }
+  .row.boarding { background: var(--now-bg); box-shadow: inset 3px 0 0 var(--accent); }
+  .badge { min-width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
+    font-weight: 700; font-size: 1.05rem; color: #fff; }
+  .mid { flex: 1; min-width: 0; }
+  .dest { font-weight: 600; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .times { color: var(--muted); font-size: .85rem; margin-top: 2px; }
+  .times b { color: var(--text); font-weight: 700; }
+  .chips { display: flex; gap: 6px; }
+  .chip { border-radius: 999px; padding: 4px 10px; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+  .chip.ok { background: var(--chip-ok-bg); color: var(--chip-ok-fg); }
+  .chip.late { background: var(--chip-late-bg); color: var(--chip-late-fg); }
+  .chip.early { background: var(--chip-early-bg); color: var(--chip-early-fg); }
+  .wc { color: var(--muted); font-size: .9rem; }
+  .count { font-weight: 700; font-size: 1rem; white-space: nowrap; text-align: right; min-width: 72px; }
+  .count .u { font-size: .7rem; color: var(--muted); font-weight: 500; }
+  .note { color: var(--muted); font-size: .8rem; text-align: center; padding: 10px; }
+
+  /* ---- Loading skeleton ---- */
+  .skeleton .row { pointer-events: none; }
+  .skeleton .badge, .skeleton .dest, .skeleton .times, .skeleton .chip, .skeleton .count {
+    background: var(--border); color: transparent; border-radius: 8px;
+  }
+
+  /* ---- Error / stale banner ---- */
+  .banner { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; padding: 10px 14px;
+    border: 1px solid var(--border); border-radius: 12px; background: var(--card);
+    color: var(--text); font-size: .85rem; }
+  .banner[hidden] { display: none; } /* author display:flex would override the hidden attribute */
+  .banner .msg { flex: 1; }
+  .banner .retry { border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+    color: var(--text); padding: 8px 14px; font-size: .85rem; cursor: pointer; min-height: 44px; }
+  .banner .retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---- Mobile: stack the countdown under the row ---- */
+  @media (max-width: 600px) {
+    .row { flex-wrap: wrap; }
+    .count { width: 100%; text-align: left; font-size: 1.15rem; margin-top: 2px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Tampere bus departures</h1>
+    <span class="updated" id="updated" aria-live="off">loading…</span>
+    <button class="theme-btn" id="themeBtn" aria-label="Toggle light or dark theme">🌙</button>
+  </header>
+
+  <div class="tabs" role="tablist" aria-label="Bus stop">
+    <button class="tab" role="tab" id="tab-2585" data-stop="2585" aria-controls="panel">Metsolankatu<span class="small">stop 2585</span></button>
+    <button class="tab" role="tab" id="tab-2587" data-stop="2587" aria-controls="panel">Mittaripolku<span class="small">stop 2587</span></button>
+    <button class="tab" role="tab" id="tab-2517" data-stop="2517" aria-controls="panel">Talvitie<span class="small">stop 2517</span></button>
+  </div>
+
+  <div class="card" id="panel" role="tabpanel" aria-labelledby="tab-2585">
+    <div id="rows"></div>
+    <div class="note" id="note">Next 10 departures · auto-refreshes every 20 s</div>
+  </div>
+
+  <div class="banner" id="banner" hidden>
+    <span class="msg" id="bannerMsg" role="status" aria-live="polite"></span>
+    <button class="retry" id="retryBtn">Retry now</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* =========================================================================
+ * Tampere bus departures — single-file app.
+ *
+ * Data source: ItsFactory / HSL Journeys API (plain GET, no auth, CORS *).
+ *   GET https://data.itsfactory.fi/journeys/api/1/vehicle-activity
+ *   → array of live vehicles; each monitoredVehicleJourney has lineRef,
+ *     directionRef, delay (ISO 8601 duration, may be negative/missing),
+ *     destinationShortName, and onwardCalls[] with expectedArrivalTime /
+ *     expectedDepartureTime (ISO) and stopPointRef (URL ending in stop id).
+ *
+ * Destination names: lazily fetched from /stop-points/{id} and cached in
+ * localStorage (falls back to a generic direction label if unavailable).
+ * ========================================================================= */
+
+const API_BASE = "https://data.itsfactory.fi/journeys/api/1";
+const STOPS = [
+  { id: "2585", name: "Metsolankatu" },
+  { id: "2587", name: "Mittaripolku" },
+  { id: "2517", name: "Talvitie" },
+];
+const POLL_MS = 20000;          // normal polling interval
+const MAX_BACKOFF_MS = 120000;  // cap for error backoff (2 min)
+const BOARDING_WINDOW_MS = 60000; // "boarding now" if departure within ~1 min
+const PAST_GRACE_MS = 90000;      // drop rows whose departure is >1.5 min past
+
+/* ---- Small storage helpers (safe on file:// in all major browsers) ---- */
+const store = {
+  get(key, fallback) {
+    try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); }
+    catch { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode etc. */ }
+  },
+};
+
+/* ---- App state ---- */
+let activeStop = store.get("tampereBus.tab", STOPS[0].id); // remembered tab
+let stopNames = store.get("tampereBus.stopNames", {});    // dest stop id → name cache
+let lastGood = null;       // last successful payload: {stopId: rows[]}
+let lastUpdated = null;    // Date of last successful poll
+let errorCount = 0;        // consecutive fetch errors (drives backoff)
+let pollTimer = null;      // setTimeout handle for the polling loop
+let namesPending = new Set(); // destination ids whose name fetch is in flight
+
+/* ---- Theme: saved choice wins; otherwise follow system preference ---- */
+const themeBtn = document.getElementById("themeBtn");
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeBtn.textContent = theme === "light" ? "🌙" : "☀️";
+  themeBtn.setAttribute("aria-label", theme === "light" ? "Switch to dark theme" : "Switch to light theme");
+}
+(function initTheme() {
+  const saved = store.get("tampereBus.theme", null);
+  const systemDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  applyTheme(saved || (systemDark ? "dark" : "light"));
+  // Follow the system when the user hasn't made an explicit choice.
+  if (window.matchMedia) {
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+      if (store.get("tampereBus.theme", null) === null) applyTheme(e.matches ? "dark" : "light");
+    });
+  }
+})();
+themeBtn.addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+  store.set("tampereBus.theme", next); // explicit choice persists
+  applyTheme(next);
+});
+
+/* =========================================================================
+ * Parsing helpers
+ * ========================================================================= */
+
+/** ISO 8601 duration (e.g. "P0Y0M0DT0H1M40.000S", possibly "-P…") → seconds. */
+function parseDelaySeconds(s) {
+  if (!s || typeof s !== "string") return 0;
+  const negative = s.trim().startsWith("-");
+  // Only parse the time part (after "T") — the date part's "M" is months.
+  const timePart = (s.split("T")[1] || "");
+  const h = /(\d+(?:\.\d+)?)H/.exec(timePart);
+  const m = /(\d+(?:\.\d+)?)M/.exec(timePart);
+  const sec = /(\d+(?:\.\d+)?)S/.exec(timePart);
+  let total = 0;
+  if (h) total += parseFloat(h[1]) * 3600;
+  if (m) total += parseFloat(m[1]) * 60;
+  if (sec) total += parseFloat(sec[1]);
+  return negative ? -total : total;
+}
+
+/** Last path segment of a URL (used to extract the stop id from stopPointRef). */
+function urlTail(url) {
+  if (!url || typeof url !== "string") return "";
+  return url.replace(/\/+$/, "").split("/").pop();
+}
+
+/** "HH:MM" 24-hour local time. */
+function fmtClock(d) {
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** Deterministic badge colour for a line number (same palette across sessions). */
+const PALETTE = ["#1d7a52", "#b03a2e", "#2e6da4", "#7a5ea8", "#c27616", "#387065", "#8d3f6b"];
+function badgeColor(lineRef) {
+  let h = 0;
+  const s = String(lineRef || "?");
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 9973;
+  return PALETTE[h % PALETTE.length];
+}
+
+/* =========================================================================
+ * Core data processing
+ * ========================================================================= */
+
+/** Turn one vehicle-activity payload into per-stop departure rows. */
+function processPayload(body) {
+  // The API returns an array; tolerate a {body:[…]} wrapper just in case.
+  const vehicles = Array.isArray(body) ? body : (Array.isArray(body && body.body) ? body.body : []);
+  const now = Date.now();
+  const result = {}; // stopId → rows[]
+
+  // Collect the earliest relevant onward call per (vehicle, stop).
+  const best = {}; // key vehicleRef+stopId → {row}
+  for (const entry of vehicles) {
+    const m = entry && entry.monitoredVehicleJourney;
+    if (!m) continue;
+    const lineRef = m.lineRef || "?";
+    const directionRef = m.directionRef || "";
+    const destId = m.destinationShortName || "";
+    const delaySec = parseDelaySeconds(m.delay);
+    const vehicleKey = (m.vehicleRef || lineRef + directionRef) ;
+    const calls = Array.isArray(m.onwardCalls) ? m.onwardCalls : [];
+    for (const call of calls) {
+      const stopId = urlTail(call.stopPointRef);
+      if (!STOPS.some((s) => s.id === stopId)) continue;
+      const arrival = call.expectedArrivalTime ? new Date(call.expectedArrivalTime) : null;
+      const departure = call.expectedDepartureTime ? new Date(call.expectedDepartureTime) : null;
+      if (!arrival && !departure) continue;
+      // Effective time: prefer departure (when you can still catch it), else arrival.
+      const eff = departure || arrival;
+      if (eff.getTime() < now - PAST_GRACE_MS) continue; // too far in the past
+      const key = vehicleKey + "|" + stopId;
+      const prev = best[key];
+      if (!prev || eff.getTime() < prev.effTime) {
+        best[key] = {
+          stopId, lineRef, directionRef, destId, delaySec,
+          arrival: arrival ? arrival.getTime() : null,
+          departure: departure ? departure.getTime() : null,
+          effTime: eff.getTime(),
+        };
+      }
+    }
+  }
+
+  // Per stop: sort by effective time, keep the next 10.
+  for (const stop of STOPS) {
+    const rows = Object.values(best)
+      .filter((r) => r.stopId === stop.id)
+      .sort((a, b) => a.effTime - b.effTime)
+      .slice(0, 10);
+    result[stop.id] = rows;
+  }
+  return result;
+}
+
+/** Destination label for a row: cached stop name, else generic direction text. */
+function destLabel(row) {
+  const name = stopNames[row.destId];
+  if (name) return name;
+  if (row.destId) {
+    // Kick off a lazy name fetch (deduped) and show a placeholder meanwhile.
+    if (!namesPending.has(row.destId)) fetchStopName(row.destId);
+    return "→ stop " + row.destId;
+  }
+  return row.directionRef === "2" ? "reverse direction" : "toward terminal";
+}
+
+/** Fetch a stop point's display name and cache it (best effort). */
+async function fetchStopName(id) {
+  namesPending.add(id);
+  try {
+    const res = await fetch(API_BASE + "/stop-points/" + encodeURIComponent(id));
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const arr = Array.isArray(data) ? data : (Array.isArray(data && data.body) ? data.body : []);
+    if (arr.length && arr[0].name) {
+      stopNames[id] = arr[0].name;
+      store.set("tampereBus.stopNames", stopNames);
+    }
+  } catch { /* offline / 404: keep placeholder; retried on next render cycle */ }
+  finally { namesPending.delete(id); }
+  if (lastGood) render(); // refresh labels if a name just arrived
+}
+
+/* =========================================================================
+ * Rendering
+ * ========================================================================= */
+
+const rowsEl = document.getElementById("rows");
+const noteEl = document.getElementById("note");
+const updatedEl = document.getElementById("updated");
+const bannerEl = document.getElementById("banner");
+const bannerMsgEl = document.getElementById("bannerMsg");
+
+/** Render skeleton placeholder rows while the first fetch is in flight. */
+function renderSkeleton() {
+  rowsEl.classList.add("skeleton");
+  let html = "";
+  for (let i = 0; i < 5; i++) {
+    html += '<div class="row"><div class="badge">00</div><div class="mid">' +
+      '<div class="dest">Loading…</div><div class="times"><b>--:--</b></div></div>' +
+      '<div class="chips"><span class="chip ok">…</span></div><div class="count">…</div></div>';
+  }
+  rowsEl.innerHTML = html;
+}
+
+/** Build the delay chip HTML for a row. */
+function delayChipHtml(delaySec) {
+  if (Math.abs(delaySec) < 60) return '<span class="chip ok">on time</span>';
+  const mins = Math.round(Math.abs(delaySec) / 60);
+  if (delaySec > 0) return '<span class="chip late">+' + mins + " min</span>";
+  return '<span class="chip early">early</span>';
+}
+
+/** Countdown label from a target timestamp; ticking is refreshed every second. */
+function countdownHtml(targetMs, boarding) {
+  const now = Date.now();
+  const diff = targetMs - now;
+  if (boarding) return '<div class="count">boarding<span class="u"> now</span></div>';
+  if (diff <= 0) return '<div class="count">now</div>';
+  if (diff < 90000) return '<div class="count">in ' + Math.ceil(diff / 1000) + ' s</div>';
+  const mins = Math.round(diff / 60000);
+  if (diff < 10 * 60000) return '<div class="count">' + mins + ' min</div>';
+  const h = Math.floor(diff / 3600000);
+  const m = Math.round((diff - h * 3600000) / 60000);
+  return '<div class="count">' + h + " h " + m + " min</div>";
+}
+
+/** Full render of the active stop's departure list. */
+function render() {
+  if (!lastGood) { renderSkeleton(); return; }
+  rowsEl.classList.remove("skeleton");
+  const rows = lastGood[activeStop] || [];
+  const now = Date.now();
+  let html = "";
+  for (const r of rows) {
+    const boarding = r.departure !== null && Math.abs(r.departure - now) <= BOARDING_WINDOW_MS;
+    const timeStr = fmtClock(new Date(r.effTime));
+    html +=
+      '<div class="row' + (boarding ? " boarding" : "") + '">' +
+        '<div class="badge" style="background:' + badgeColor(r.lineRef) + '">' + escapeHtml(r.lineRef) + "</div>" +
+        '<div class="mid">' +
+          '<div class="dest">' + escapeHtml(destLabel(r)) + "</div>" +
+          '<div class="times"><b>' + timeStr + "</b></div>" +
+        "</div>" +
+        '<div class="chips">' + delayChipHtml(r.delaySec) + "</div>" +
+        countdownHtml(r.effTime, boarding) +
+      "</div>";
+  }
+  if (!rows.length) {
+    html = '<div class="note">No upcoming departures right now — checking again shortly.</div>';
+  }
+  rowsEl.innerHTML = html;
+  // Small count badge on the active tab (design-doc nicety).
+  const tab = document.getElementById("tab-" + activeStop);
+  if (tab) {
+    const old = tab.querySelector(".count-badge");
+    if (old) old.remove();
+    if (rows.length) {
+      const badge = document.createElement("span");
+      badge.className = "count-badge";
+      badge.textContent = rows.length;
+      tab.querySelector(".small").after(badge);
+    }
+  }
+  updateNote();
+}
+
+/** Minimal HTML escaping for API-sourced strings. */
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+/** Footer note + banner text depend on freshness. */
+function updateNote() {
+  const rows = (lastGood && lastGood[activeStop]) || [];
+  noteEl.textContent = rows.length
+    ? "Next " + rows.length + " departure" + (rows.length === 1 ? "" : "s") + " · auto-refreshes every 20 s"
+    : "Next 10 departures · auto-refreshes every 20 s";
+}
+
+/** "updated N s/min ago" — refreshed every second by the ticker. */
+function updateUpdatedLabel() {
+  if (!lastUpdated) { updatedEl.textContent = "loading…"; return; }
+  const secs = Math.max(0, Math.round((Date.now() - lastUpdated) / 1000));
+  if (secs < 60) updatedEl.textContent = "updated " + secs + " s ago";
+  else updatedEl.textContent = "updated " + Math.floor(secs / 60) + " min ago";
+  if (errorCount > 0 && lastGood) {
+    bannerMsgEl.textContent = "Connection lost — showing last known data (retrying).";
+    bannerEl.hidden = false;
+  } else if (errorCount > 0) {
+    bannerMsgEl.textContent = "Could not reach the bus data service. Retrying…";
+    bannerEl.hidden = false;
+  } else {
+    bannerEl.hidden = true;
+  }
+}
+
+/* =========================================================================
+ * Polling loop with backoff
+ * ========================================================================= */
+
+async function poll() {
+  try {
+    const res = await fetch(API_BASE + "/vehicle-activity");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    lastGood = processPayload(data);
+    lastUpdated = new Date();
+    errorCount = 0; // back off resets on success
+    render();
+  } catch (err) {
+    errorCount++;
+    updateUpdatedLabel(); // shows the banner / stale-data note
+    if (!lastGood) renderSkeleton();
+  } finally {
+    scheduleNext();
+  }
+}
+
+/** Next poll after POLL_MS, doubling the wait while errors persist (capped). */
+function scheduleNext() {
+  const delay = Math.min(POLL_MS * Math.pow(2, errorCount), MAX_BACKOFF_MS);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, delay);
+}
+
+/* ---- 1-second ticker: countdowns + "updated ago" (no full re-render) ---- */
+setInterval(() => {
+  updateUpdatedLabel();
+  if (!lastGood) return;
+  const rowsElKids = rowsEl.children;
+  const rows = lastGood[activeStop] || [];
+  const now = Date.now();
+  rows.forEach((r, i) => {
+    const el = rowsElKids[i];
+    if (!el) return;
+    const countEl = el.querySelector(".count");
+    if (!countEl) return;
+    const boarding = r.departure !== null && Math.abs(r.departure - now) <= BOARDING_WINDOW_MS;
+    const newHtml = countdownHtml(r.effTime, boarding);
+    if (countEl.innerHTML !== newHtml) {
+      countEl.outerHTML = newHtml;
+      // Row highlight follows boarding state.
+      el.classList.toggle("boarding", boarding);
+    }
+  });
+}, 1000);
+
+/* =========================================================================
+ * Tabs: click + arrow-key navigation, remembered selection
+ * ========================================================================= */
+
+const tabButtons = Array.from(document.querySelectorAll(".tab"));
+const panelEl = document.getElementById("panel");
+
+function selectStop(stopId, save) {
+  activeStop = stopId;
+  if (save) store.set("tampereBus.tab", stopId);
+  for (const btn of tabButtons) {
+    const on = btn.dataset.stop === stopId;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-selected", on ? "true" : "false");
+    btn.tabIndex = on ? 0 : -1; // roving tabindex for arrow-key navigation
+  }
+  panelEl.setAttribute("aria-labelledby", "tab-" + stopId);
+  render();
+  updateUpdatedLabel();
+}
+
+for (const btn of tabButtons) {
+  btn.addEventListener("click", () => selectStop(btn.dataset.stop, true));
+  btn.addEventListener("keydown", (e) => {
+    const i = tabButtons.indexOf(btn);
+    let j = null;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") j = (i + 1) % tabButtons.length;
+    if (e.key === "ArrowLeft" || e.key === "ArrowUp") j = (i - 1 + tabButtons.length) % tabButtons.length;
+    if (e.key === "Home") j = 0;
+    if (e.key === "End") j = tabButtons.length - 1;
+    if (j !== null) {
+      e.preventDefault();
+      tabButtons[j].focus();
+      selectStop(tabButtons[j].dataset.stop, true);
+    }
+  });
+}
+
+document.getElementById("retryBtn").addEventListener("click", () => {
+  errorCount = 0; // manual retry resets backoff immediately
+  clearTimeout(pollTimer);
+  poll();
+});
+
+/* ---- Boot ---- */
+selectStop(activeStop, false); // restore remembered tab (no re-save)
+renderSkeleton();              // show skeletons until first response
+poll();                        // kick off the first fetch
+</script>
+</body>
+</html>
