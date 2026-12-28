@@ -137,6 +137,7 @@ const POLL_MS = 20000;          // normal polling interval
 const MAX_BACKOFF_MS = 120000;  // cap for error backoff (2 min)
 const BOARDING_WINDOW_MS = 60000; // "boarding now" if departure within ~1 min
 const PAST_GRACE_MS = 90000;      // drop rows whose departure is >1.5 min past
+const FETCH_TIMEOUT_MS = 10000;   // abort a hung request after 10 s
 
 /* ---- Small storage helpers (safe on file:// in all major browsers) ---- */
 const store = {
@@ -151,11 +152,13 @@ const store = {
 
 /* ---- App state ---- */
 let activeStop = store.get("tampereBus.tab", STOPS[0].id); // remembered tab
+if (!STOPS.some((s) => s.id === activeStop)) activeStop = STOPS[0].id; // corrupt storage guard
 let stopNames = store.get("tampereBus.stopNames", {});    // dest stop id → name cache
 let lastGood = null;       // last successful payload: {stopId: rows[]}
 let lastUpdated = null;    // Date of last successful poll
 let errorCount = 0;        // consecutive fetch errors (drives backoff)
 let pollTimer = null;      // setTimeout handle for the polling loop
+let requestEpoch = 0;      // incremented per poll; stale responses are discarded
 let namesPending = new Set(); // destination ids whose name fetch is in flight
 
 /* ---- Theme: saved choice wins; otherwise follow system preference ---- */
@@ -167,14 +170,14 @@ function applyTheme(theme) {
 }
 (function initTheme() {
   const saved = store.get("tampereBus.theme", null);
-  const systemDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  applyTheme(saved || (systemDark ? "dark" : "light"));
+  const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+  const follow = (e) => {
+    if (store.get("tampereBus.theme", null) === null) applyTheme(e.matches ? "dark" : "light");
+  };
+  applyTheme(saved || (mq && mq.matches ? "dark" : "light"));
   // Follow the system when the user hasn't made an explicit choice.
-  if (window.matchMedia) {
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
-      if (store.get("tampereBus.theme", null) === null) applyTheme(e.matches ? "dark" : "light");
-    });
-  }
+  if (mq && mq.addEventListener) mq.addEventListener("change", follow);
+  else if (mq && mq.addListener) mq.addListener(follow); // legacy Safari fallback
 })();
 themeBtn.addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
@@ -200,6 +203,13 @@ function parseDelaySeconds(s) {
   if (m) total += parseFloat(m[1]) * 60;
   if (sec) total += parseFloat(sec[1]);
   return negative ? -total : total;
+}
+
+/** ISO timestamp → Date, or null when missing or malformed (avoids Invalid Date leaks). */
+function parseTime(s) {
+  if (!s || typeof s !== "string") return null;
+  const d = new Date(s);
+  return Number.isFinite(d.getTime()) ? d : null;
 }
 
 /** Last path segment of a URL (used to extract the stop id from stopPointRef). */
@@ -234,21 +244,23 @@ function processPayload(body) {
   const result = {}; // stopId → rows[]
 
   // Collect the earliest relevant onward call per (vehicle, stop).
-  const best = {}; // key vehicleRef+stopId → {row}
-  for (const entry of vehicles) {
+  const best = {}; // key vehicleKey|stopId → {row}
+  vehicles.forEach((entry, idx) => {
     const m = entry && entry.monitoredVehicleJourney;
-    if (!m) continue;
+    if (!m) return;
     const lineRef = m.lineRef || "?";
     const directionRef = m.directionRef || "";
     const destId = m.destinationShortName || "";
     const delaySec = parseDelaySeconds(m.delay);
-    const vehicleKey = (m.vehicleRef || lineRef + directionRef) ;
+    // Unique per vehicle: journey ref or array index as fallback, so two buses
+    // on the same line+direction are not merged when vehicleRef is absent.
+    const vehicleKey = m.vehicleRef || m.monitoredVehicleJourneyRef || "entry-" + idx;
     const calls = Array.isArray(m.onwardCalls) ? m.onwardCalls : [];
     for (const call of calls) {
       const stopId = urlTail(call.stopPointRef);
-      if (!STOPS.some((s) => s.id === stopId)) continue;
-      const arrival = call.expectedArrivalTime ? new Date(call.expectedArrivalTime) : null;
-      const departure = call.expectedDepartureTime ? new Date(call.expectedDepartureTime) : null;
+      if (!STOPS.some((s) => s.id === stopId)) continue; // inner for-of loop: continue is legal
+      const arrival = parseTime(call.expectedArrivalTime);
+      const departure = parseTime(call.expectedDepartureTime);
       if (!arrival && !departure) continue;
       // Effective time: prefer departure (when you can still catch it), else arrival.
       const eff = departure || arrival;
@@ -264,7 +276,7 @@ function processPayload(body) {
         };
       }
     }
-  }
+  });
 
   // Per stop: sort by effective time, keep the next 10.
   for (const stop of STOPS) {
@@ -279,13 +291,16 @@ function processPayload(body) {
 
 /** Destination label for a row: cached stop name, else generic direction text. */
 function destLabel(row) {
-  const name = stopNames[row.destId];
-  if (name) return name;
-  if (row.destId) {
+  // GTFS destinationShortName is a stop id only when it is plain digits;
+  // any other value is a headsign-style text and must not be fetched.
+  if (row.destId && /^\d+$/.test(row.destId)) {
+    const name = stopNames[row.destId];
+    if (name) return name;
     // Kick off a lazy name fetch (deduped) and show a placeholder meanwhile.
     if (!namesPending.has(row.destId)) fetchStopName(row.destId);
     return "→ stop " + row.destId;
   }
+  if (row.destId) return row.destId; // plain-text destination: show as-is (escaped at render)
   return row.directionRef === "2" ? "reverse direction" : "toward terminal";
 }
 
@@ -331,34 +346,47 @@ function renderSkeleton() {
 /** Build the delay chip HTML for a row. */
 function delayChipHtml(delaySec) {
   if (Math.abs(delaySec) < 60) return '<span class="chip ok">on time</span>';
-  const mins = Math.round(Math.abs(delaySec) / 60);
+  const mins = Math.ceil(Math.abs(delaySec) / 60); // a 90 s lateness shows as +2 min, not +1
   if (delaySec > 0) return '<span class="chip late">+' + mins + " min</span>";
   return '<span class="chip early">early</span>';
 }
 
-/** Countdown label from a target timestamp; ticking is refreshed every second. */
-function countdownHtml(targetMs, boarding) {
+/** Inner countdown label (no wrapper div) — compared against countEl.innerHTML by the ticker. */
+function countdownInner(targetMs, boarding) {
   const now = Date.now();
   const diff = targetMs - now;
-  if (boarding) return '<div class="count">boarding<span class="u"> now</span></div>';
-  if (diff <= 0) return '<div class="count">now</div>';
-  if (diff < 90000) return '<div class="count">in ' + Math.ceil(diff / 1000) + ' s</div>';
+  if (boarding) return 'boarding<span class="u"> now</span>';
+  if (diff <= 0) return "now";
+  if (diff < 90000) return "in " + Math.ceil(diff / 1000) + " s";
   const mins = Math.round(diff / 60000);
-  if (diff < 10 * 60000) return '<div class="count">' + mins + ' min</div>';
+  if (diff < 10 * 60000) return mins + " min";
   const h = Math.floor(diff / 3600000);
   const m = Math.round((diff - h * 3600000) / 60000);
-  return '<div class="count">' + h + " h " + m + " min</div>";
+  return h + " h " + m + " min";
+}
+
+/** Countdown label from a target timestamp; ticking is refreshed every second. */
+function countdownHtml(targetMs, boarding) {
+  return '<div class="count">' + countdownInner(targetMs, boarding) + "</div>";
+}
+
+/** Rows still worth showing for a stop (drops buses that departed during an outage). */
+function visibleRows(stopId) {
+  const rows = (lastGood && lastGood[stopId]) || [];
+  const now = Date.now();
+  return rows.filter((r) => r.effTime >= now - PAST_GRACE_MS);
 }
 
 /** Full render of the active stop's departure list. */
 function render() {
   if (!lastGood) { renderSkeleton(); return; }
   rowsEl.classList.remove("skeleton");
-  const rows = lastGood[activeStop] || [];
+  const rows = visibleRows(activeStop);
   const now = Date.now();
   let html = "";
   for (const r of rows) {
-    const boarding = r.departure !== null && Math.abs(r.departure - now) <= BOARDING_WINDOW_MS;
+    // Boarding highlight works for arrival-only rows too: any imminent time counts.
+    const boarding = Math.abs(r.effTime - now) <= BOARDING_WINDOW_MS;
     const timeStr = fmtClock(new Date(r.effTime));
     html +=
       '<div class="row' + (boarding ? " boarding" : "") + '">' +
@@ -375,19 +403,26 @@ function render() {
     html = '<div class="note">No upcoming departures right now — checking again shortly.</div>';
   }
   rowsEl.innerHTML = html;
-  // Small count badge on the active tab (design-doc nicety).
-  const tab = document.getElementById("tab-" + activeStop);
-  if (tab) {
-    const old = tab.querySelector(".count-badge");
-    if (old) old.remove();
-    if (rows.length) {
-      const badge = document.createElement("span");
-      badge.className = "count-badge";
-      badge.textContent = rows.length;
-      tab.querySelector(".small").after(badge);
+  updateTabBadges(); // count badges for all three tabs (design-doc nicety)
+  updateNote();
+}
+
+/** Count badge on every stop tab; created/removed as upcoming departures change. */
+function updateTabBadges() {
+  for (const btn of tabButtons) {
+    let badge = btn.querySelector(".count-badge");
+    const n = lastGood ? visibleRows(btn.dataset.stop).length : 0;
+    if (!badge && n) {
+      const created = document.createElement("span");
+      created.className = "count-badge";
+      btn.querySelector(".small").after(created);
+      badge = created;
+    }
+    if (badge) {
+      if (n) badge.textContent = n;
+      else badge.remove(); // never leave a stale count behind
     }
   }
-  updateNote();
 }
 
 /** Minimal HTML escaping for API-sourced strings. */
@@ -397,7 +432,7 @@ function escapeHtml(s) {
 
 /** Footer note + banner text depend on freshness. */
 function updateNote() {
-  const rows = (lastGood && lastGood[activeStop]) || [];
+  const rows = visibleRows(activeStop);
   noteEl.textContent = rows.length
     ? "Next " + rows.length + " departure" + (rows.length === 1 ? "" : "s") + " · auto-refreshes every 20 s"
     : "Next 10 departures · auto-refreshes every 20 s";
@@ -425,10 +460,16 @@ function updateUpdatedLabel() {
  * ========================================================================= */
 
 async function poll() {
+  const epoch = ++requestEpoch; // each request is stamped; older responses are discarded
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(API_BASE + "/vehicle-activity");
+    const res = await fetch(API_BASE + "/vehicle-activity", { signal: controller.signal });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
+    // Malformed JSON / error objects are failures, not "empty" successes.
+    if (!Array.isArray(data) && !(Array.isArray(data && data.body))) throw new Error("Unexpected payload");
+    if (epoch !== requestEpoch) return; // a newer request was issued meanwhile — stale, discard
     lastGood = processPayload(data);
     lastUpdated = new Date();
     errorCount = 0; // back off resets on success
@@ -438,13 +479,14 @@ async function poll() {
     updateUpdatedLabel(); // shows the banner / stale-data note
     if (!lastGood) renderSkeleton();
   } finally {
+    clearTimeout(timeoutId);
     scheduleNext();
   }
 }
 
-/** Next poll after POLL_MS, doubling the wait while errors persist (capped). */
+/** Next poll: 20 s, then 40 s, 80 s… while errors persist (capped at MAX_BACKOFF_MS). */
 function scheduleNext() {
-  const delay = Math.min(POLL_MS * Math.pow(2, errorCount), MAX_BACKOFF_MS);
+  const delay = Math.min(POLL_MS * Math.pow(2, Math.max(0, errorCount - 1)), MAX_BACKOFF_MS);
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, delay);
 }
@@ -453,21 +495,21 @@ function scheduleNext() {
 setInterval(() => {
   updateUpdatedLabel();
   if (!lastGood) return;
+  const rows = visibleRows(activeStop);
+  // Buses that departed during an outage: re-render to drop the stale rows.
+  if ((lastGood[activeStop] || []).length !== rows.length) { render(); return; }
   const rowsElKids = rowsEl.children;
-  const rows = lastGood[activeStop] || [];
   const now = Date.now();
   rows.forEach((r, i) => {
     const el = rowsElKids[i];
     if (!el) return;
     const countEl = el.querySelector(".count");
     if (!countEl) return;
-    const boarding = r.departure !== null && Math.abs(r.departure - now) <= BOARDING_WINDOW_MS;
-    const newHtml = countdownHtml(r.effTime, boarding);
-    if (countEl.innerHTML !== newHtml) {
-      countEl.outerHTML = newHtml;
-      // Row highlight follows boarding state.
-      el.classList.toggle("boarding", boarding);
-    }
+    const boarding = Math.abs(r.effTime - now) <= BOARDING_WINDOW_MS;
+    const inner = countdownInner(r.effTime, boarding); // inner-only: compare like-for-like
+    if (countEl.innerHTML !== inner) countEl.innerHTML = inner;
+    // Row highlight follows boarding state.
+    el.classList.toggle("boarding", boarding);
   });
 }, 1000);
 
@@ -516,8 +558,7 @@ document.getElementById("retryBtn").addEventListener("click", () => {
 });
 
 /* ---- Boot ---- */
-selectStop(activeStop, false); // restore remembered tab (no re-save)
-renderSkeleton();              // show skeletons until first response
+selectStop(activeStop, false); // restore remembered tab; render() shows skeletons until first response
 poll();                        // kick off the first fetch
 </script>
 </body>
