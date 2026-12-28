@@ -114,7 +114,7 @@
 
   <div class="card" id="panel-main" role="tabpanel" aria-labelledby="tab-2585">
     <div id="rows-main"></div>
-    <div class="note" id="note-main">Next 10 departures · auto-refreshes every 20 s</div>
+    <div class="note" id="note-main">Departures within the next hour · auto-refreshes every 20 s</div>
   </div>
 
   <hr class="sep" aria-hidden="true">
@@ -128,7 +128,7 @@
 
   <div class="card" id="panel-other" role="tabpanel" aria-labelledby="tab-2596">
     <div id="rows-other"></div>
-    <div class="note" id="note-other">Next 10 departures · auto-refreshes every 20 s</div>
+    <div class="note" id="note-other">Departures within the next hour · auto-refreshes every 20 s</div>
   </div>
 
   <div class="banner" id="banner" hidden>
@@ -169,6 +169,7 @@ const POLL_MS = 20000;          // normal polling interval
 const MAX_BACKOFF_MS = 120000;  // cap for error backoff (2 min)
 const BOARDING_WINDOW_MS = 60000; // "boarding now" if departure within ~1 min
 const PAST_GRACE_MS = 90000;      // drop rows whose departure is >1.5 min past
+const HORIZON_MS = 3600000;       // show departures up to 1 hour ahead (all stops)
 const FETCH_TIMEOUT_MS = 10000;   // abort a hung request after 10 s
 
 /* ---- Small storage helpers (safe on file:// in all major browsers) ---- */
@@ -205,7 +206,7 @@ const I18N = {
     hours: (h, m) => h + " h " + m + " min",
     noteRow: (n) => (n === 1 ? "Next 1 departure" : "Next " + n + " departures"),
     noteAuto: "auto-refreshes every 20 s",
-    noteDefault: "Next 10 departures · auto-refreshes every 20 s",
+    noteDefault: "Departures within the next hour · auto-refreshes every 20 s",
     noRows: "No upcoming departures right now — checking again shortly.",
     updatedSec: (n) => "updated " + n + " s ago",
     updatedMin: (n) => "updated " + n + " min ago",
@@ -235,7 +236,7 @@ const I18N = {
     hours: (h, m) => h + " t " + m + " min",
     noteRow: (n) => (n === 1 ? "Seuraava lähtö" : "Seuraavat " + n + " lähtöä"),
     noteAuto: "päivitys 20 s välein",
-    noteDefault: "Seuraavat 10 lähtöä · päivitys 20 s välein",
+    noteDefault: "Lähdöt seuraavan tunnin aikana · päivitys 20 s välein",
     noRows: "Ei tulevia lähtöjä juuri nyt — katsotaan uudelleen pian.",
     updatedSec: (n) => "päivitetty " + n + " s sitten",
     updatedMin: (n) => "päivitetty " + n + " min sitten",
@@ -390,12 +391,13 @@ function processPayload(body) {
     }
   });
 
-  // Per stop: sort by effective time, keep the next 10.
+  // Per stop: sort by effective time, keep everything within the next hour
+  // (replaces the old "next 10" cap, which could leave a stop looking empty).
   for (const stop of ALL_STOPS) {
     const rows = Object.values(best)
       .filter((r) => r.stopId === stop.id)
-      .sort((a, b) => a.effTime - b.effTime)
-      .slice(0, 10);
+      .filter((r) => r.effTime <= now + HORIZON_MS)
+      .sort((a, b) => a.effTime - b.effTime);
     result[stop.id] = rows;
   }
   return result;
