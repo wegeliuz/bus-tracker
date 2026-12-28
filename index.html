@@ -159,6 +159,7 @@ let lastUpdated = null;    // Date of last successful poll
 let errorCount = 0;        // consecutive fetch errors (drives backoff)
 let pollTimer = null;      // setTimeout handle for the polling loop
 let requestEpoch = 0;      // incremented per poll; stale responses are discarded
+let activeController = null; // in-flight fetch's AbortController (aborted by manual retry)
 let namesPending = new Set(); // destination ids whose name fetch is in flight
 
 /* ---- Theme: saved choice wins; otherwise follow system preference ---- */
@@ -205,7 +206,9 @@ function parseDelaySeconds(s) {
   return negative ? -total : total;
 }
 
-/** ISO timestamp → Date, or null when missing or malformed (avoids Invalid Date leaks). */
+/** ISO timestamp → Date, or null when missing or malformed (avoids Invalid Date leaks).
+ *  Assumes offset-ISO datetimes as returned by the API (e.g. "2026-12-28T16:20:00+02:00").
+ *  Parsing of other formats is implementation-dependent; malformed input yields null. */
 function parseTime(s) {
   if (!s || typeof s !== "string") return null;
   const d = new Date(s);
@@ -462,6 +465,7 @@ function updateUpdatedLabel() {
 async function poll() {
   const epoch = ++requestEpoch; // each request is stamped; older responses are discarded
   const controller = new AbortController();
+  activeController = controller;
   const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(API_BASE + "/vehicle-activity", { signal: controller.signal });
@@ -475,6 +479,7 @@ async function poll() {
     errorCount = 0; // back off resets on success
     render();
   } catch (err) {
+    if (epoch !== requestEpoch) return; // stale failure — don't touch error state
     errorCount++;
     updateUpdatedLabel(); // shows the banner / stale-data note
     if (!lastGood) renderSkeleton();
@@ -554,6 +559,7 @@ for (const btn of tabButtons) {
 document.getElementById("retryBtn").addEventListener("click", () => {
   errorCount = 0; // manual retry resets backoff immediately
   clearTimeout(pollTimer);
+  if (activeController) activeController.abort(); // free the hung request sooner
   poll();
 });
 
