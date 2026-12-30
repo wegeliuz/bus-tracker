@@ -118,7 +118,7 @@
     <button class="theme-btn" id="themeBtn" aria-label="Toggle light or dark theme">🌙</button>
   </header>
 
-  <div class="gm-banner" id="gmBanner" hidden aria-label="Service disruptions"></div>
+  <div class="gm-banner" id="gmBanner" role="status" hidden aria-label="Service disruptions"></div>
 
   <div class="tabs" id="tablist-main" role="tablist" aria-label="Bus stop">
     <button class="tab" role="tab" id="tab-2585" data-stop="2585" aria-controls="panel-main">Metsolankatu<span class="small">stop 2585</span></button>
@@ -292,7 +292,6 @@ let requestEpoch = 0;      // incremented per poll; stale responses are discarde
 let activeController = null; // in-flight fetch's AbortController (aborted by manual retry)
 let namesPending = new Set(); // destination ids whose name fetch is in flight
 let lastGm = [];           // active disruption notices: [{channel:"error"|"warn", text}]
-let gmTimer = null;        // setTimeout handle for the GM refresh loop
 let disruptLines = {};     // lineRef → "error"|"warn" for badges of affected lines
 
 /* ---- Theme: saved choice wins; otherwise follow system preference ---- */
@@ -471,6 +470,7 @@ const updatedEl = document.getElementById("updated");
 const bannerEl = document.getElementById("banner");
 const bannerMsgEl = document.getElementById("bannerMsg");
 const sectionTitleEl = document.getElementById("section-title");
+const gmBannerEl = document.getElementById("gmBanner");
 
 /** The two sections: each has its own tab group, panel, rows list and note. */
 const SECTIONS = {
@@ -707,8 +707,6 @@ function scheduleNext() {
  * RecordedAtTime / InfoMessageVersion / ValidUntilTime within GM_ACTIVE_WINDOW_MS.
  * ========================================================================= */
 
-const gmBannerEl = document.getElementById("gmBanner");
-
 /** GM time fields arrive as epoch-ms numbers (sometimes wrapped in {value});
  *  tolerate numbers, wrappers and ISO strings alike. → epoch ms, or 0. */
 function gmTime(v) {
@@ -718,9 +716,12 @@ function gmTime(v) {
   return 0;
 }
 
-/** Parse the GM payload into active notices (errors first, then warnings). */
+/** Parse the GM payload into active notices (errors first, then warnings).
+ *  Caller validates the envelope shape first; a lone delivery object is
+ *  tolerated (SIRI permits array or single object here). */
 function processGm(data) {
-  const deliveries = ((((data || {}).Siri || {}).ServiceDelivery || {}).GeneralMessageDelivery) || [];
+  const raw = data.Siri.ServiceDelivery.GeneralMessageDelivery;
+  const deliveries = Array.isArray(raw) ? raw : (raw ? [raw] : []);
   const now = Date.now();
   const out = [];
   for (const d of Array.isArray(deliveries) ? deliveries : []) {
@@ -736,13 +737,14 @@ function processGm(data) {
       out.push({ channel: ch, text });
     }
   }
-  return out.sort((a, b) => (a.channel === "error" ? -1 : b.channel === "error" ? 1 : 0));
+  return out.sort((a, b) => (b.channel === "error") - (a.channel === "error")); // stable: errors first, feed order within channel
 }
 
-/** Line tokens named near a vehicle keyword in a notice ("Ratikka 3", "bussi 3R"). */
+/** Line tokens named near a vehicle keyword in a notice ("Ratikka 3", "bussi 3R").
+ *  \w* after the stem also catches Finnish inflections ("Ratikasta 3", "linjasta"). */
 function extractDisruptedLines(text) {
   const found = [];
-  const kw = /\b(?:bussi|bussit|ratikka|ratikalla?|linja|linjat|bussilinja|linjasto)\b/gi;
+  const kw = /\b(?:bussi|ratikka|linja)\w*/gi;
   let m;
   while ((m = kw.exec(text))) {
     const window = text.slice(m.index + m[0].length, m.index + m[0].length + 40);
@@ -800,12 +802,15 @@ async function fetchGm() {
     const res = await fetch(GM_URL, { signal: controller.signal });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
+    // An unexpected 200 envelope (error object, shape drift) is a failure, not
+    // an "empty" success: keep the last notices and retry instead of wiping them.
+    if (!data || !data.Siri || !data.Siri.ServiceDelivery) throw new Error("Unexpected payload");
     lastGm = processGm(data);
     renderGm();
   } catch { /* offline / malformed: keep last notices, retry later */ }
   finally {
     clearTimeout(timeoutId);
-    gmTimer = setTimeout(fetchGm, GM_REFRESH_MS);
+    setTimeout(fetchGm, GM_REFRESH_MS); // self-rescheduling chain: one request in flight at a time
   }
 }
 
