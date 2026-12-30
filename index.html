@@ -204,8 +204,11 @@ const GM_REFRESH_MS = 300000;     // notices change slowly: refresh every 5 min
 const GM_ACTIVE_WINDOW_MS = 7 * 24 * 3600 * 1000; // ignore notices untouched for >7 days
 /* ---- Timetable: scheduled departures from a pre-derived GTFS snapshot ---- */
 const SCHEDULE_URL = "schedule.json";   // sits next to index.html; built by tools/build-schedule.ps1
-const SCHED_DEDUP_MS = 15 * 60 * 1000;  // a live row supersedes a scheduled one within this window
-const SCHED_DAY_MS = 24 * 3600 * 1000;
+const SCHED_DEDUP_MS = 5 * 60 * 1000;   // a live row supersedes a scheduled one within this
+                                        // window: GTFS and feed times agree within a few
+                                        // minutes, and 5 min stays narrower than the shortest
+                                        // headway at our stops (~12 min), so the next bus is
+                                        // never hidden behind the current one.
 
 /* ---- Small storage helpers (safe on file:// in all major browsers) ---- */
 const store = {
@@ -590,8 +593,10 @@ function renderPanel(sec) {
     // punctuality colouring (badgeClass / delayChipHtml).
     const badgeCls = r.sched ? "b-sched" : badgeClass(r.delaySec);
     const chip = r.sched ? '<span class="chip sched">' + escapeHtml(T().schedLabel) + "</span>" : delayChipHtml(r.delaySec);
+    // data-r keys the row for the 1 s ticker: it re-renders whenever the row
+    // set changes and otherwise updates countdowns in place, in order.
     html +=
-      '<div class="row' + (boarding ? " boarding" : "") + '">' +
+      '<div class="row' + (boarding ? " boarding" : "") + '" data-r="' + escapeHtml(r.lineRef + ":" + r.effTime) + '">' +
         '<div class="badge ' + badgeCls + '">' + escapeHtml(r.lineRef) + wicon + "</div>" +
         '<div class="mid">' +
           '<div class="dest">' + escapeHtml(destLabel(r)) + "</div>" +
@@ -653,7 +658,8 @@ function updateNote() {
 /** "updated N s/min ago" — refreshed every second by the ticker. */
 function updateUpdatedLabel() {
   const t = T();
-  if (!lastUpdated) { updatedEl.textContent = t.loading; return; }
+  // No live fetch yet: blank while timetable-only rows render, else "loading…".
+  if (!lastUpdated) { updatedEl.textContent = schedByStop ? "" : t.loading; return; }
   const secs = Math.max(0, Math.round((Date.now() - lastUpdated) / 1000));
   if (secs < 60) updatedEl.textContent = t.updatedSec(secs);
   else updatedEl.textContent = t.updatedMin(Math.floor(secs / 60));
@@ -921,7 +927,7 @@ function rebuildScheduleIndex() {
       if (!activeServices(day.ymd).has(trip.s)) continue;
       for (const key of Object.keys(trip.t)) {
         if (!byStop[key]) continue; // not one of our stops
-        byStop[key].push({ lineRef: trip.r, dirNum: trip.d + 1, destId: dest, ms: day.midnight + trip.t[key] * 1000 });
+        byStop[key].push({ lineRef: trip.r, dirNum: Number(trip.d) + 1, destId: dest, ms: day.midnight + trip.t[key] * 1000 });
       }
     }
   }
@@ -939,7 +945,7 @@ async function loadSchedule() {
     const res = await fetch(SCHEDULE_URL, { signal: controller.signal });
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
-    if (!data || !Array.isArray(data.trips) || !Array.isArray(data.services)) throw new Error("Unexpected payload");
+    if (!data || !Array.isArray(data.trips) || !Array.isArray(data.services) || !Array.isArray(data.heads)) throw new Error("Unexpected payload");
     schedCache = data;
     schedDay = ymdOf(new Date());
     rebuildScheduleIndex();
@@ -958,15 +964,19 @@ async function loadSchedule() {
 function tickPanel(sec) {
   const stopId = sec.getActive();
   const rows = visibleRows(stopId);
-  // Buses that departed during an outage: re-render to drop the stale rows.
-  // Compare live rows only — scheduled rows are time-filtered inside visibleRows.
-  const live = (lastGood && lastGood[stopId]) || [];
-  const liveShown = live.filter((r) => r.effTime >= Date.now() - PAST_GRACE_MS).length;
-  if (live.length !== liveShown) { render(); return true; }
-  const elKids = sec.rowsEl.children;
+  // If the row set changed since the last render — a bus departed, the horizon
+  // moved, a scheduled row appeared or dropped — rebuild instead of ticking
+  // positionally, which would write countdowns into the wrong rows.
+  const kids = Array.from(sec.rowsEl.children).filter((k) => k.dataset.r);
+  const rendered = kids.map((k) => k.dataset.r);
+  const current = rows.map((r) => r.lineRef + ":" + r.effTime);
+  if (rendered.length !== current.length || rendered.some((k, i) => k !== current[i])) {
+    render();
+    return true;
+  }
   const now = Date.now();
   rows.forEach((r, i) => {
-    const el = elKids[i];
+    const el = kids[i];
     if (!el) return;
     const countEl = el.querySelector(".count");
     if (!countEl) return;
