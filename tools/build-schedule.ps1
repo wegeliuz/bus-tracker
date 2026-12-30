@@ -4,7 +4,7 @@
 # Run:    pwsh -ExecutionPolicy Bypass -File tools\build-schedule.ps1 [-Force]
 #
 # Output shape (consumed by index.html):
-#   { "version", "generatedAt", "stops": [...],
+#   { "version", "stops": [...],
 #     "heads": ["..."],                       # destination headsign strings
 #     "services": [{"id","start","end","dows":[mo..su 0/1]}],
 #     "serviceDates": [{"id","date","type"}], # 1 = added service, 2 = removed
@@ -25,15 +25,18 @@ param([switch]$Force)
 $ErrorActionPreference = "Stop"
 $stops = @("2585", "2587", "2517", "2596", "2514")   # keep in sync with index.html
 $outPath = Join-Path (Split-Path $PSScriptRoot -Parent) "schedule.json"
-$zipPath = Join-Path $env:TEMP "gtfs_tampere.zip"
+$zipPath = Join-Path ([System.IO.Path]::GetTempPath()) "gtfs_tampere.zip"
 
 # Re-download when forced, missing, or older than 7 days (calendars/lines drift).
 if ($Force -or -not (Test-Path $zipPath) -or ((Get-Item $zipPath).LastWriteTime -lt (Get-Date).AddDays(-7))) {
-  Invoke-WebRequest -Uri "https://data.itsfactory.fi/journeys/files/gtfs/latest/gtfs_tampere.zip" `
-    -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
+  $dl = @{ Uri = "https://data.itsfactory.fi/journeys/files/gtfs/latest/gtfs_tampere.zip"; OutFile = $zipPath; TimeoutSec = 300 }
+  if ($PSVersionTable.PSVersion.Major -lt 7) { $dl["UseBasicParsing"] = $true } # skip the IE parser on Windows PowerShell
+  Invoke-WebRequest @dl
 }
 
-Add-Type -AssemblyName System.IO.Compression.FileSystem
+# PowerShell 7 (Linux CI runners) ships the zip classes built in; the assembly
+# only needs loading on Windows PowerShell 5.1.
+try { Add-Type -AssemblyName System.IO.Compression.FileSystem } catch { }
 $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
 function ReadEntry([string]$name) {
   $e = $zip.GetEntry($name)
@@ -62,7 +65,7 @@ function RequireCols($map, [string[]]$names, [string]$file) {
 # ---- Pass 1: trips that touch a tracked stop + their times there ----
 $stLines = (ReadEntry "stop_times.txt") -split "`r?`n"
 $stCol = ColumnMap $stLines[0]
-RequireCols $stCol @("trip_id", "arrival_time", "stop_id", "stop_sequence") "stop_times.txt"
+RequireCols $stCol @("trip_id", "arrival_time", "stop_id") "stop_times.txt"
 $rel = @{}      # tripId -> @{times = @{stopId -> sec}; seq = int; }
 $stopSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$stops)
 foreach ($l in $stLines) {
@@ -75,17 +78,8 @@ foreach ($l in $stLines) {
   if (-not $rel[$tid].times.ContainsKey($sid)) { $rel[$tid].times[$sid] = ParseHms $f[$stCol["arrival_time"]] }
 }
 
-# ---- Pass 2: origin (lowest stop_sequence) per relevant trip ----
-# (kept for trip diagnostics only; index.html matches by route + time proximity)
-foreach ($l in $stLines) {
-  if ($l.Length -lt 3) { continue }
-  $f = $l -split ','
-  $tid = $f[$stCol["trip_id"]].Trim('"')
-  if (-not $rel.ContainsKey($tid)) { continue }
-  $seq = [int]$f[$stCol["stop_sequence"]].Trim('"')
-  $rec = $rel[$tid]
-  if (-not $rec.Contains("seq") -or $seq -lt $rec["seq"]) { $rec["seq"] = $seq }
-}
+# (No pass needed for origins: index.html matches live vehicles by route +
+# time proximity, not by origin stop.)
 $stLines = $null # free the 148 MB line array before loading the other files
 
 # ---- Routes: route_id -> route_short_name ----
