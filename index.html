@@ -50,7 +50,9 @@
   .row:first-child { border-top: 0; }
   .row.boarding { background: var(--now-bg); box-shadow: inset 3px 0 0 var(--accent); }
   .badge { min-width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center;
-    font-weight: 700; font-size: 1.05rem; color: #fff; }
+    font-weight: 700; font-size: 1.05rem; color: #fff; position: relative; }
+  /* Disruption marker on a line badge (line named in an active GM notice). */
+  .badge .wicon { position: absolute; top: 3px; right: 5px; font-size: .68rem; line-height: 1; }
   /* Badge colour follows punctuality, matching the status chip: green on time, red late, amber early. */
   .badge.b-ok { background: var(--badge-ok); }
   .badge.b-late { background: var(--badge-late); }
@@ -85,6 +87,16 @@
     color: var(--text); padding: 8px 14px; font-size: .85rem; cursor: pointer; min-height: 44px; }
   .banner .retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+  /* ---- Disruption notices banner (SIRI General Messaging feed) ---- */
+  .gm-banner { margin: 10px 0 0; display: flex; flex-direction: column; gap: 6px; }
+  .gm-banner[hidden] { display: none; } /* author display:flex would override the hidden attribute */
+  .gm-msg { display: flex; align-items: flex-start; gap: 8px; padding: 8px 12px;
+    border: 1px solid var(--border); border-radius: 12px; font-size: .85rem; }
+  .gm-msg.error { background: var(--chip-late-bg); color: var(--chip-late-fg); border-color: transparent; }
+  .gm-msg.warn { background: var(--chip-early-bg); color: var(--chip-early-fg); border-color: transparent; }
+  .gm-msg .ico { flex: none; line-height: 1.35; }
+  .gm-msg .txt { flex: 1; min-width: 0; }
+
   /* ---- Section separator + secondary heading ---- */
   .sep { border: 0; height: 2px; margin: 18px 0 12px; border-radius: 1px;
     background: linear-gradient(90deg, transparent 0%, var(--border) 25%, var(--border) 75%, transparent 100%); }
@@ -105,6 +117,8 @@
     <button class="theme-btn" id="langBtn" aria-label="Switch language to Finnish">🌐</button>
     <button class="theme-btn" id="themeBtn" aria-label="Toggle light or dark theme">🌙</button>
   </header>
+
+  <div class="gm-banner" id="gmBanner" hidden aria-label="Service disruptions"></div>
 
   <div class="tabs" id="tablist-main" role="tablist" aria-label="Bus stop">
     <button class="tab" role="tab" id="tab-2585" data-stop="2585" aria-controls="panel-main">Metsolankatu<span class="small">stop 2585</span></button>
@@ -151,6 +165,10 @@
  *
  * Destination names: lazily fetched from /stop-points/{id} and cached in
  * localStorage (falls back to a generic direction label if unavailable).
+ *
+ * Disruption notices: GET https://data.itsfactory.fi/siriaccess/gm/json
+ * → free-text service notices; rendered in a banner and, when a notice names
+ * a line that is shown on the board, as a small marker on that line's badge.
  * ========================================================================= */
 
 const API_BASE = "https://data.itsfactory.fi/journeys/api/1";
@@ -171,6 +189,10 @@ const BOARDING_WINDOW_MS = 60000; // "boarding now" if departure within ~1 min
 const PAST_GRACE_MS = 90000;      // drop rows whose departure is >1.5 min past
 const HORIZON_MS = 3600000;       // show departures up to 1 hour ahead (all stops)
 const FETCH_TIMEOUT_MS = 10000;   // abort a hung request after 10 s
+/* ---- Disruption notices: SIRI General Messaging (same open host, no key) ---- */
+const GM_URL = "https://data.itsfactory.fi/siriaccess/gm/json";
+const GM_REFRESH_MS = 300000;     // notices change slowly: refresh every 5 min
+const GM_ACTIVE_WINDOW_MS = 7 * 24 * 3600 * 1000; // ignore notices untouched for >7 days
 
 /* ---- Small storage helpers (safe on file:// in all major browsers) ---- */
 const store = {
@@ -213,6 +235,7 @@ const I18N = {
     bannerStale: "Connection lost — showing last known data (retrying).",
     bannerNoData: "Could not reach the bus data service. Retrying…",
     retry: "Retry now",
+    gmLabel: "Service disruptions",
     themeLabelDark: "Switch to dark theme",
     themeLabelLight: "Switch to light theme",
     langLabel: "Switch language to Finnish",
@@ -243,6 +266,7 @@ const I18N = {
     bannerStale: "Yhteyskatkos - näytetään viimeisin saatavilla oleva data",
     bannerNoData: "Tiedot eivät ole saatavilla. Kaputt.",
     retry: "Yritä uudelleen",
+    gmLabel: "Liikennehäiriöt",
     themeLabelDark: "Vaihda tummaan temaan",
     themeLabelLight: "Vaihda vaaleaan temaan",
     langLabel: "Vaihda kieli englanniksi",
@@ -267,6 +291,9 @@ let pollTimer = null;      // setTimeout handle for the polling loop
 let requestEpoch = 0;      // incremented per poll; stale responses are discarded
 let activeController = null; // in-flight fetch's AbortController (aborted by manual retry)
 let namesPending = new Set(); // destination ids whose name fetch is in flight
+let lastGm = [];           // active disruption notices: [{channel:"error"|"warn", text}]
+let gmTimer = null;        // setTimeout handle for the GM refresh loop
+let disruptLines = {};     // lineRef → "error"|"warn" for badges of affected lines
 
 /* ---- Theme: saved choice wins; otherwise follow system preference ---- */
 const themeBtn = document.getElementById("themeBtn");
@@ -529,9 +556,12 @@ function renderPanel(sec) {
     // Boarding highlight works for arrival-only rows too: any imminent time counts.
     const boarding = Math.abs(r.effTime - now) <= BOARDING_WINDOW_MS;
     const timeStr = fmtClock(new Date(r.effTime));
+    // Small overlay marker when the line is named in an active disruption notice.
+    const w = disruptLines[r.lineRef];
+    const wicon = w ? '<span class="wicon" aria-hidden="true">' + (w === "error" ? "⚠" : "ℹ") + "</span>" : "";
     html +=
       '<div class="row' + (boarding ? " boarding" : "") + '">' +
-        '<div class="badge ' + badgeClass(r.delaySec) + '">' + escapeHtml(r.lineRef) + "</div>" +
+        '<div class="badge ' + badgeClass(r.delaySec) + '">' + escapeHtml(r.lineRef) + wicon + "</div>" +
         '<div class="mid">' +
           '<div class="dest">' + escapeHtml(destLabel(r)) + "</div>" +
           '<div class="times"><b>' + timeStr + "</b></div>" +
@@ -618,6 +648,7 @@ function applyLang() {
   SECTIONS.other.tablist.setAttribute("aria-label", t.tabsLabel);
   document.getElementById("retryBtn").textContent = t.retry;
   langBtn.setAttribute("aria-label", t.langLabel);
+  gmBannerEl.setAttribute("aria-label", t.gmLabel);
   for (const btn of document.querySelectorAll(".tab")) {
     btn.querySelector(".small").textContent = t.stopWord + " " + btn.dataset.stop;
   }
@@ -662,6 +693,120 @@ function scheduleNext() {
   const delay = Math.min(POLL_MS * Math.pow(2, Math.max(0, errorCount - 1)), MAX_BACKOFF_MS);
   clearTimeout(pollTimer);
   pollTimer = setTimeout(poll, delay);
+}
+
+/* =========================================================================
+ * Disruption notices — SIRI General Messaging feed
+ *
+ * Free-text notices from Tampere's info centre, mostly Finnish. Channel
+ * "errors" = real disruptions (⚠), "warnings" = lesser notices (ℹ).
+ * Line numbers appear only in the text, so they are extracted heuristically
+ * and only matched against lines actually shown on the board — that keeps
+ * false positives off the badges. ValidUntilTime on this feed is unreliable
+ * (often already in the past), so freshness is judged by the newest of
+ * RecordedAtTime / InfoMessageVersion / ValidUntilTime within GM_ACTIVE_WINDOW_MS.
+ * ========================================================================= */
+
+const gmBannerEl = document.getElementById("gmBanner");
+
+/** GM time fields arrive as epoch-ms numbers (sometimes wrapped in {value});
+ *  tolerate numbers, wrappers and ISO strings alike. → epoch ms, or 0. */
+function gmTime(v) {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (v && typeof v === "object" && typeof v.value === "number") return v.value;
+  if (typeof v === "string") { const d = new Date(v); return Number.isFinite(d.getTime()) ? d.getTime() : 0; }
+  return 0;
+}
+
+/** Parse the GM payload into active notices (errors first, then warnings). */
+function processGm(data) {
+  const deliveries = ((((data || {}).Siri || {}).ServiceDelivery || {}).GeneralMessageDelivery) || [];
+  const now = Date.now();
+  const out = [];
+  for (const d of Array.isArray(deliveries) ? deliveries : []) {
+    const msgs = Array.isArray(d && d.GeneralMessage) ? d.GeneralMessage : [];
+    for (const m of msgs) {
+      const text = m && typeof m.Content === "string" ? m.Content.trim() : "";
+      if (!text) continue;
+      const newest = Math.max(
+        gmTime(m.InfoMessageVersion), gmTime(m.ValidUntilTime), gmTime(m.RecordedAtTime)
+      );
+      if (newest < now - GM_ACTIVE_WINDOW_MS) continue; // untouched for ages: stale notice
+      const ch = m.InfoChannelRef && m.InfoChannelRef.value === "errors" ? "error" : "warn";
+      out.push({ channel: ch, text });
+    }
+  }
+  return out.sort((a, b) => (a.channel === "error" ? -1 : b.channel === "error" ? 1 : 0));
+}
+
+/** Line tokens named near a vehicle keyword in a notice ("Ratikka 3", "bussi 3R"). */
+function extractDisruptedLines(text) {
+  const found = [];
+  const kw = /\b(?:bussi|bussit|ratikka|ratikalla?|linja|linjat|bussilinja|linjasto)\b/gi;
+  let m;
+  while ((m = kw.exec(text))) {
+    const window = text.slice(m.index + m[0].length, m.index + m[0].length + 40);
+    const nums = window.match(/^\s+(\d{1,2}[A-Za-z]?(?:R)?)/) || [];
+    if (nums.length) {
+      const token = nums[1];
+      found.push({ token, base: token.replace(/R$/, "") });
+    }
+  }
+  return found;
+}
+
+/** lineRef → severity map, intersected with lines actually shown on the board. */
+function recomputeDisruptLines() {
+  const map = {};
+  const displayed = new Set();
+  if (lastGood) for (const rows of Object.values(lastGood)) for (const r of rows) displayed.add(r.lineRef);
+  for (const notice of lastGm) {
+    for (const f of extractDisruptedLines(notice.text)) {
+      for (const t of [f.token, f.base]) {
+        if (displayed.has(t) && (map[t] !== "error" || notice.channel === "error")) map[t] = notice.channel;
+      }
+    }
+  }
+  return map;
+}
+
+/** Rebuild the notices banner and (when the map changed) refresh the badges. */
+function renderGm() {
+  const map = recomputeDisruptLines();
+  const changed = JSON.stringify(map) !== JSON.stringify(disruptLines);
+  disruptLines = map;
+  if (lastGm.length) {
+    let html = "";
+    for (const n of lastGm) {
+      const ico = n.channel === "error" ? "⚠️" : "ℹ️";
+      html += '<div class="gm-msg ' + n.channel + '">' +
+        '<span class="ico" aria-hidden="true">' + ico + "</span>" +
+        '<span class="txt">' + escapeHtml(n.text) + "</span></div>";
+    }
+    gmBannerEl.innerHTML = html;
+    gmBannerEl.hidden = false;
+  } else {
+    gmBannerEl.innerHTML = "";
+    gmBannerEl.hidden = true;
+  }
+  if (changed && lastGood) render(); // badge markers follow the map
+}
+
+/** Fetch notices; failures keep the previous set and simply retry next cycle. */
+async function fetchGm() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(GM_URL, { signal: controller.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    lastGm = processGm(data);
+    renderGm();
+  } catch { /* offline / malformed: keep last notices, retry later */ }
+  finally {
+    clearTimeout(timeoutId);
+    gmTimer = setTimeout(fetchGm, GM_REFRESH_MS);
+  }
 }
 
 /* ---- 1-second ticker: countdowns + "updated ago" (no full re-render) ---- */
@@ -746,6 +891,7 @@ applyLang();                                        // translate static text for
 selectStop(SECTIONS.main, activeMain, false);       // restore remembered tab; render() shows skeletons until first response
 selectStop(SECTIONS.other, activeOther, false);     // same for the "other departures" section
 poll();                                             // kick off the first fetch
+fetchGm();                                          // and the first disruption-notice fetch
 </script>
 </body>
 </html>
