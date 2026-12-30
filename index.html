@@ -741,10 +741,11 @@ function processGm(data) {
 }
 
 /** Line tokens named near a vehicle keyword in a notice ("Ratikka 3", "bussi 3R").
- *  \w* after the stem also catches Finnish inflections ("Ratikasta 3", "linjasta"). */
+ *  \w* after the stem catches Finnish inflections ("Ratikasta 3", "linjasta");
+ *  "ratika" covers consonant-gradation forms (ratikalla/ratikasta/ratikassa). */
 function extractDisruptedLines(text) {
   const found = [];
-  const kw = /\b(?:bussi|ratikka|linja)\w*/gi;
+  const kw = /\b(?:bussi|ratikka|ratika|linja)\w*/gi;
   let m;
   while ((m = kw.exec(text))) {
     const window = text.slice(m.index + m[0].length, m.index + m[0].length + 40);
