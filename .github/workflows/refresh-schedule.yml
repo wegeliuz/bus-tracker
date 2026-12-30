@@ -25,14 +25,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # This repo uses SHA-256 object IDs. actions/checkout's default fetches
-      # by commit SHA, which the server rejects for SHA-256 repos ("couldn't
-      # find remote ref <sha>"), so fetch the branch ref instead. Full history
-      # is cheap at this repo's size (0.3 MB) and keeps the checkout robust.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
-          fetch-depth: 0
+      # actions/checkout cannot be used in this repo: it initializes a SHA-1
+      # repository (no --object-format), and git requires the client repo's
+      # object format to match the server's — so every fetch dies with
+      # "mismatched algorithms: client sha1; server sha256". Manual checkout
+      # with a SHA-256 repo instead (runner git 2.56.1 supports it; verified
+      # locally against github.com with the same git version).
+      - name: Check out repository (SHA-256)
+        run: |
+          git init --object-format=sha256 -b "$GITHUB_REF_NAME" .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY"
+          git config --local http.https://github.com/.extraheader \
+            "AUTHORIZATION: basic $(printf 'x-access-token:%s' "${{ github.token }}" | base64 -w0)"
+          git fetch --depth=1 origin "refs/heads/$GITHUB_REF_NAME"
+          git checkout -B "$GITHUB_REF_NAME" FETCH_HEAD
 
       - name: Build schedule.json from the GTFS feed
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File tools/build-schedule.ps1 -Force
@@ -50,7 +56,8 @@ jobs:
             git config user.email "actions@github.com"
             git add schedule.json
             git commit -m "chore: refresh schedule.json from GTFS feed"
-            # checkout@v4 leaves the branch without upstream tracking, so a bare
-            # `git push` fails; push explicitly to the ref that triggered us.
+            # The manual checkout leaves the branch without upstream tracking,
+            # so a bare `git push` fails; push explicitly to the ref that
+            # triggered us.
             git push origin HEAD:$GITHUB_REF_NAME
           fi
