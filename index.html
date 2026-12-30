@@ -13,6 +13,7 @@
     --chip-late-bg: #fdeaea; --chip-late-fg: #9b1c1c;
     --chip-early-bg: #fff3e0; --chip-early-fg: #8a4d00;
     --badge-ok: #0b6e4f; --badge-late: #9b1c1c; --badge-early: #8a4d00;
+    --badge-sched: #6b7280; --chip-sched-bg: #f0f2f4; --chip-sched-fg: #5b6268;
     --now-bg: #e8f5ee;
   }
   html[data-theme="dark"] {
@@ -22,6 +23,7 @@
     --chip-late-bg: #431618; --chip-late-fg: #ff8a8a;
     --chip-early-bg: #3d2a10; --chip-early-fg: #ffc46e;
     --badge-ok: #1e6e54; --badge-late: #8f2b2b; --badge-early: #7d4a10;
+    --badge-sched: #566068; --chip-sched-bg: #262b31; --chip-sched-fg: #b4bac2;
     --now-bg: #16382a;
   }
   * { box-sizing: border-box; }
@@ -57,6 +59,9 @@
   .badge.b-ok { background: var(--badge-ok); }
   .badge.b-late { background: var(--badge-late); }
   .badge.b-early { background: var(--badge-early); }
+  /* Scheduled departure (timetable only, no live vehicle yet): outlined badge + neutral chip. */
+  .badge.b-sched { background: transparent; border: 1.5px dashed var(--badge-sched); color: var(--badge-sched); }
+  .chip.sched { background: var(--chip-sched-bg); color: var(--chip-sched-fg); }
   .mid { flex: 1; min-width: 0; }
   .dest { font-weight: 600; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .times { color: var(--muted); font-size: .85rem; margin-top: 2px; }
@@ -169,6 +174,10 @@
  * Disruption notices: GET https://data.itsfactory.fi/siriaccess/gm/json
  * → free-text service notices; rendered in a banner and, when a notice names
  * a line that is shown on the board, as a small marker on that line's badge.
+ *
+ * Timetable: schedule.json (same folder, pre-derived from Tampere's GTFS
+ * feed by tools/build-schedule.ps1) adds scheduled departures the live feed
+ * hasn't dispatched yet, visually distinguished from live ones.
  * ========================================================================= */
 
 const API_BASE = "https://data.itsfactory.fi/journeys/api/1";
@@ -193,6 +202,10 @@ const FETCH_TIMEOUT_MS = 10000;   // abort a hung request after 10 s
 const GM_URL = "https://data.itsfactory.fi/siriaccess/gm/json";
 const GM_REFRESH_MS = 300000;     // notices change slowly: refresh every 5 min
 const GM_ACTIVE_WINDOW_MS = 7 * 24 * 3600 * 1000; // ignore notices untouched for >7 days
+/* ---- Timetable: scheduled departures from a pre-derived GTFS snapshot ---- */
+const SCHEDULE_URL = "schedule.json";   // sits next to index.html; built by tools/build-schedule.ps1
+const SCHED_DEDUP_MS = 15 * 60 * 1000;  // a live row supersedes a scheduled one within this window
+const SCHED_DAY_MS = 24 * 3600 * 1000;
 
 /* ---- Small storage helpers (safe on file:// in all major browsers) ---- */
 const store = {
@@ -236,6 +249,7 @@ const I18N = {
     bannerNoData: "Could not reach the bus data service. Retrying…",
     retry: "Retry now",
     gmLabel: "Service disruptions",
+    schedLabel: "scheduled",
     themeLabelDark: "Switch to dark theme",
     themeLabelLight: "Switch to light theme",
     langLabel: "Switch language to Finnish",
@@ -267,6 +281,7 @@ const I18N = {
     bannerNoData: "Tiedot eivät ole saatavilla. Kaputt.",
     retry: "Yritä uudelleen",
     gmLabel: "Liikennehäiriöt",
+    schedLabel: "aikataulu",
     themeLabelDark: "Vaihda tummaan temaan",
     themeLabelLight: "Vaihda vaaleaan temaan",
     langLabel: "Vaihda kieli englanniksi",
@@ -536,18 +551,30 @@ function countdownHtml(targetMs, boarding) {
   return '<div class="count">' + countdownInner(targetMs, boarding) + "</div>";
 }
 
-/** Rows still worth showing for a stop (drops buses that departed during an outage). */
+/** Rows still worth showing for a stop: live departures (dropping buses that
+ *  departed during an outage) plus timetable departures no live vehicle covers
+ *  yet. Every tracked stop serves a single direction, so line + time proximity
+ *  within SCHED_DEDUP_MS is an unambiguous dedup key between the two sources. */
 function visibleRows(stopId) {
-  const rows = (lastGood && lastGood[stopId]) || [];
   const now = Date.now();
-  return rows.filter((r) => r.effTime >= now - PAST_GRACE_MS);
+  const out = ((lastGood && lastGood[stopId]) || []).filter((r) => r.effTime >= now - PAST_GRACE_MS);
+  if (schedByStop) {
+    for (const s of schedByStop[stopId]) {
+      if (s.ms < now - PAST_GRACE_MS) continue;
+      if (s.ms > now + HORIZON_MS) break; // index is sorted: nothing later can show
+      const dup = out.some((r) => r.lineRef === s.lineRef && Math.abs(r.effTime - s.ms) <= SCHED_DEDUP_MS);
+      if (!dup) out.push({ lineRef: s.lineRef, directionRef: String(s.dirNum), destId: s.destId, delaySec: 0, effTime: s.ms, sched: true });
+    }
+  }
+  out.sort((a, b) => a.effTime - b.effTime);
+  return out;
 }
 
 /** Full render of one section's active stop's departure list. */
 function renderPanel(sec) {
   const el = sec.rowsEl;
   const stopId = sec.getActive();
-  if (!lastGood) { renderSkeleton(sec); return; } // still fetching: show placeholders
+  if (!lastGood && !schedByStop) { renderSkeleton(sec); return; } // nothing loaded yet: show placeholders
   el.classList.remove("skeleton");
   const rows = visibleRows(stopId);
   const now = Date.now();
@@ -559,14 +586,18 @@ function renderPanel(sec) {
     // Small overlay marker when the line is named in an active disruption notice.
     const w = disruptLines[r.lineRef];
     const wicon = w ? '<span class="wicon" aria-hidden="true">' + (w === "error" ? "⚠" : "ℹ") + "</span>" : "";
+    // Scheduled rows get an outlined badge + neutral chip; live rows keep the
+    // punctuality colouring (badgeClass / delayChipHtml).
+    const badgeCls = r.sched ? "b-sched" : badgeClass(r.delaySec);
+    const chip = r.sched ? '<span class="chip sched">' + escapeHtml(T().schedLabel) + "</span>" : delayChipHtml(r.delaySec);
     html +=
       '<div class="row' + (boarding ? " boarding" : "") + '">' +
-        '<div class="badge ' + badgeClass(r.delaySec) + '">' + escapeHtml(r.lineRef) + wicon + "</div>" +
+        '<div class="badge ' + badgeCls + '">' + escapeHtml(r.lineRef) + wicon + "</div>" +
         '<div class="mid">' +
           '<div class="dest">' + escapeHtml(destLabel(r)) + "</div>" +
           '<div class="times"><b>' + timeStr + "</b></div>" +
         "</div>" +
-        '<div class="chips">' + delayChipHtml(r.delaySec) + "</div>" +
+        '<div class="chips">' + chip + "</div>" +
         countdownHtml(r.effTime, boarding) +
       "</div>";
   }
@@ -589,7 +620,7 @@ function updateTabBadges() {
   const allTabs = SECTIONS.main.tabButtons.concat(SECTIONS.other.tabButtons);
   for (const btn of allTabs) {
     let badge = btn.querySelector(".count-badge");
-    const n = lastGood ? visibleRows(btn.dataset.stop).length : 0;
+    const n = visibleRows(btn.dataset.stop).length; // schedule-only counts too
     if (!badge && n) {
       const created = document.createElement("span");
       created.className = "count-badge";
@@ -681,7 +712,7 @@ async function poll() {
     if (epoch !== requestEpoch) return; // stale failure — don't touch error state
     errorCount++;
     updateUpdatedLabel(); // shows the banner / stale-data note
-    if (!lastGood) for (const sec of Object.values(SECTIONS)) renderSkeleton(sec);
+    if (!lastGood && !schedByStop) for (const sec of Object.values(SECTIONS)) renderSkeleton(sec);
   } finally {
     clearTimeout(timeoutId);
     scheduleNext();
@@ -815,6 +846,112 @@ async function fetchGm() {
   }
 }
 
+/* =========================================================================
+ * Timetable — scheduled departures from a GTFS snapshot (schedule.json)
+ *
+ * The live vehicle-activity feed only contains buses already dispatched, so
+ * a stop can look emptier than it is: e.g. line 12 runs every 30 min, but
+ * between dispatches the feed shows nothing for the stop. schedule.json
+ * (built by tools/build-schedule.ps1 from Tampere's GTFS feed) lists every
+ * trip that passes our five stops; trips whose service runs today become
+ * scheduled rows, rendered with an outlined badge and a neutral chip so
+ * they are clearly not live yet. When a live vehicle shows up within
+ * SCHED_DEDUP_MS of a scheduled time, the live row wins and the scheduled
+ * one is dropped — the bus never appears twice. If the snapshot cannot be
+ * fetched (or on file://), the board simply degrades to live-only data.
+ *
+ * Times are Helsinki wall-clock seconds from midnight; the browser is
+ * assumed to run in the same zone (it does for every user of this app).
+ * ========================================================================= */
+
+let schedCache = null;  // parsed schedule.json payload
+let schedByStop = null; // stopId → [{lineRef, dirNum, destId, ms}] sorted by ms
+let schedDay = "";      // "YYYYMMDD" the index was built for (midnight rollover check)
+const svcCache = {};    // "YYYYMMDD" → Set of service ids running that day
+
+/** "YYYYMMDD" → {y, m(0-based), d}. */
+function parseYmd(s) {
+  return { y: +s.slice(0, 4), m: +s.slice(4, 6) - 1, d: +s.slice(6, 8) };
+}
+
+/** Date → "YYYYMMDD" (local). */
+function ymdOf(date) {
+  return date.getFullYear() + String(date.getMonth() + 1).padStart(2, "0") + String(date.getDate()).padStart(2, "0");
+}
+
+/** Service ids running on "YYYYMMDD": weekly calendar pattern + date exceptions.
+ *  dows in schedule.json is Monday-first; JS getDay() is Sunday-first. */
+function activeServices(ymd) {
+  if (svcCache[ymd]) return svcCache[ymd];
+  const p = parseYmd(ymd);
+  const dow = (new Date(p.y, p.m, p.d).getDay() + 6) % 7; // Monday = 0
+  const ids = new Set();
+  for (const s of schedCache.services) {
+    if (s.start <= ymd && s.end >= ymd && s.dows[dow]) ids.add(s.id);
+  }
+  for (const e of schedCache.serviceDates) {
+    if (e.date !== ymd) continue;
+    if (e.type === 2) ids.delete(e.id); // exception: service removed that day
+    else ids.add(e.id);                 // exception: service added that day
+  }
+  svcCache[ymd] = ids;
+  return ids;
+}
+
+/** Rebuild stopId → scheduled-departure index for today and the next two days.
+ *  GTFS direction_id 0/1 maps to live directionRef 1/2 (verified against the
+ *  feed: both tracked platforms serve a single direction, so line + time
+ *  proximity is an unambiguous dedup key). */
+function rebuildScheduleIndex() {
+  if (!schedCache || !Array.isArray(schedCache.trips) || !Array.isArray(schedCache.services)) {
+    schedByStop = null;
+    return;
+  }
+  const days = [];
+  const now = new Date();
+  for (let k = 0; k < 3; k++) { // today + 2 days covers a 1 h horizon across midnight
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + k);
+    days.push({ ymd: ymdOf(d), midnight: d.getTime() });
+  }
+  const byStop = {};
+  for (const stop of ALL_STOPS) byStop[stop.id] = [];
+  for (const trip of schedCache.trips) {
+    const dest = schedCache.heads[trip.h] || "";
+    for (const day of days) {
+      if (!activeServices(day.ymd).has(trip.s)) continue;
+      for (const key of Object.keys(trip.t)) {
+        if (!byStop[key]) continue; // not one of our stops
+        byStop[key].push({ lineRef: trip.r, dirNum: trip.d + 1, destId: dest, ms: day.midnight + trip.t[key] * 1000 });
+      }
+    }
+  }
+  for (const stop of ALL_STOPS) byStop[stop.id].sort((a, b) => a.ms - b.ms);
+  schedByStop = byStop;
+}
+
+/** Fetch the timetable snapshot once at boot. A failure (file://, deploy gap)
+ *  leaves the board live-only and retries after 5 minutes, like fetchGm. */
+async function loadSchedule() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let ok = false;
+  try {
+    const res = await fetch(SCHEDULE_URL, { signal: controller.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    if (!data || !Array.isArray(data.trips) || !Array.isArray(data.services)) throw new Error("Unexpected payload");
+    schedCache = data;
+    schedDay = ymdOf(new Date());
+    rebuildScheduleIndex();
+    render(); // scheduled rows can fill panels that were still skeleton-only
+    ok = true;
+  } catch { /* snapshot unavailable: stay live-only, retry below */ }
+  finally {
+    clearTimeout(timeoutId);
+    if (!ok) setTimeout(loadSchedule, 300000);
+  }
+}
+
 /* ---- 1-second ticker: countdowns + "updated ago" (no full re-render) ---- */
 
 /** Refresh one section's countdowns in place; returns true if a full re-render was needed. */
@@ -822,7 +959,10 @@ function tickPanel(sec) {
   const stopId = sec.getActive();
   const rows = visibleRows(stopId);
   // Buses that departed during an outage: re-render to drop the stale rows.
-  if ((lastGood[stopId] || []).length !== rows.length) { render(); return true; }
+  // Compare live rows only — scheduled rows are time-filtered inside visibleRows.
+  const live = (lastGood && lastGood[stopId]) || [];
+  const liveShown = live.filter((r) => r.effTime >= Date.now() - PAST_GRACE_MS).length;
+  if (live.length !== liveShown) { render(); return true; }
   const elKids = sec.rowsEl.children;
   const now = Date.now();
   rows.forEach((r, i) => {
@@ -841,7 +981,10 @@ function tickPanel(sec) {
 
 setInterval(() => {
   updateUpdatedLabel();
-  if (!lastGood) return;
+  // Midnight rollover: rebuild the timetable index for the new day.
+  const today = ymdOf(new Date());
+  if (schedCache && today !== schedDay) { schedDay = today; rebuildScheduleIndex(); render(); }
+  if (!lastGood && !schedByStop) return; // nothing loaded yet
   // Either section may need a full re-render (rows dropped); do at most one.
   if (tickPanel(SECTIONS.main)) return;
   tickPanel(SECTIONS.other);
@@ -898,6 +1041,7 @@ selectStop(SECTIONS.main, activeMain, false);       // restore remembered tab; r
 selectStop(SECTIONS.other, activeOther, false);     // same for the "other departures" section
 poll();                                             // kick off the first fetch
 fetchGm();                                          // and the first disruption-notice fetch
+loadSchedule();                                     // and the timetable snapshot (same-origin schedule.json)
 </script>
 </body>
 </html>
