@@ -25,11 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # actions/checkout cannot be used in this repo: the ubuntu-latest git
-      # client is SHA-1-only while this repo uses SHA-256 object IDs, so every
-      # fetch dies with "mismatched algorithms: client sha1; server sha256".
-      # Manual checkout with a SHA-256 client instead (runner git 2.56.1
-      # supports it; verified locally against github.com with the same git).
+      # actions/checkout cannot be used in this repo: it initializes a SHA-1
+      # repository (no --object-format), and git requires the client repo's
+      # object format to match the server's — so every fetch dies with
+      # "mismatched algorithms: client sha1; server sha256". Manual checkout
+      # with a SHA-256 repo instead (runner git 2.56.1 supports it; verified
+      # locally against github.com with the same git version).
       - name: Check out repository (SHA-256)
         run: |
           git init --object-format=sha256 -b "$GITHUB_REF_NAME" .
