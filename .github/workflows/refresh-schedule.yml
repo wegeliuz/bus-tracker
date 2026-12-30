@@ -32,7 +32,9 @@ jobs:
 
       - name: Commit if schedule data changed
         run: |
-          old=$(git show HEAD:schedule.json | jq -c 'del(.version)')
+          # HEAD may not have schedule.json (branch cut before it existed): an
+          # empty old simply forces a commit of the freshly built file.
+          old=$(git show HEAD:schedule.json 2>/dev/null | jq -c 'del(.version)' 2>/dev/null || true)
           new=$(jq -c 'del(.version)' schedule.json)
           if [ "$old" = "$new" ]; then
             echo "No schedule changes."
@@ -41,5 +43,7 @@ jobs:
             git config user.email "actions@github.com"
             git add schedule.json
             git commit -m "chore: refresh schedule.json from GTFS feed"
-            git push
+            # checkout@v4 leaves the branch without upstream tracking, so a bare
+            # `git push` fails; push explicitly to the ref that triggered us.
+            git push origin HEAD:$GITHUB_REF_NAME
           fi

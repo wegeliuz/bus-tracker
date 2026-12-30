@@ -66,7 +66,7 @@ function RequireCols($map, [string[]]$names, [string]$file) {
 $stLines = (ReadEntry "stop_times.txt") -split "`r?`n"
 $stCol = ColumnMap $stLines[0]
 RequireCols $stCol @("trip_id", "arrival_time", "stop_id") "stop_times.txt"
-$rel = @{}      # tripId -> @{times = @{stopId -> sec}; seq = int; }
+$rel = @{}      # tripId -> @{times = @{stopId -> sec-of-arrival}}
 $stopSet = [System.Collections.Generic.HashSet[string]]::new([string[]]$stops)
 foreach ($l in $stLines) {
   if ($l.Length -lt 3) { continue }
