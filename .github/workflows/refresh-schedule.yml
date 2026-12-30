@@ -27,9 +27,8 @@ jobs:
     steps:
       # This repo uses SHA-256 object IDs. actions/checkout's default fetches
       # by commit SHA, which the server rejects for SHA-256 repos ("couldn't
-      # find remote ref <sha>"), so fetch the branch ref instead and let the
-      # full history (0.3 MB) cover the checked-out commit even if the branch
-      # moved after the event was created.
+      # find remote ref <sha>"), so fetch the branch ref instead. Full history
+      # is cheap at this repo's size (0.3 MB) and keeps the checkout robust.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.ref_name }}
